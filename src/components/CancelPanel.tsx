@@ -59,7 +59,7 @@ export function CancelPanel({
           <h3>Cancel this request?</h3>
           <p className="panel-text">
             The request ends <strong>Cancelled</strong> and any completed steps are undone. This is only possible
-            until the card is active.
+            until the order goes to the card bureau.
           </p>
           <Field label="Reason (optional)" htmlFor="cancel-reason" error={reasonError}>
             <input id="cancel-reason" value={reason} onChange={(e) => setReason(e.target.value)} maxLength={220} />

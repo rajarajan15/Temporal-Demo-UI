@@ -1,28 +1,24 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, ApiError } from '../api/client';
 import { Badge, Callout, Empty, Field, Spinner } from '../components/ui';
-import { formatMinor, formatTime } from '../lib/format';
+import { formatTime } from '../lib/format';
 import { errorMessage, type Tone } from '../lib/labels';
 import { useTenant } from '../lib/tenant';
 import { Link } from 'react-router-dom';
 import { markDone } from '../guide/Checklist';
-import { describeCallbacks, isSimActive, remainingCalls, sim, useSim, useSimPruning, type Counters } from '../lib/simState';
+import { isSimActive, remainingCalls, sim, useSim, useSimPruning, type Counters } from '../lib/simState';
 
 /** Mock admin (development only). Shapes from mock-services in the backend repo and its README. */
 
 const MOCKS: Record<string, string[]> = {
+  'core-banking': ['registerApplication', 'checkAccount', 'eligibility', 'verifyAddress', 'setUpCardAccount', 'chargeFee', 'reverseFee', 'settleFee'],
   kyc: ['check'],
-  processor: [
-    'createCard',
-    'setLimits',
-    'activateCard',
-    'cancelCard',
-    'resetLimits',
-    'deactivateCard',
-    'blockCard',
-    'linkReplacement',
-    'listCards',
-  ],
+  screening: ['sanctions', 'fraud'],
+  credit: ['assess'],
+  bureau: ['add_to_batch', 'printData', 'submit', 'pack', 'reconcile'],
+  courier: ['dispatch', 'redispatch', 'destroy'],
+  otp: ['send', 'verify', 'reset'],
+  processor: ['createPhysicalCard', 'releaseCard', 'activate', 'lock', 'unlock', 'hotlist', 'close', 'network_sync', 'getCard', 'listCards'],
   notification: ['send'],
 };
 
@@ -47,19 +43,12 @@ interface Scenario {
 }
 
 const SCENARIOS: Scenario[] = [
-  { title: 'Fails twice, then recovers', expect: 'Retries quietly; the card still ends up active', mock: 'processor', op: 'createCard', rule: { mode: 'SERVER_ERROR', times: 2 }, tone: 'success' },
-  { title: 'Response lost after success', expect: 'Card ends up active, with no duplicate created', mock: 'processor', op: 'createCard', rule: { mode: 'DROP_RESPONSE', times: 1 }, tone: 'success' },
-  { title: 'Slow processor', expect: 'Card ends up active, just slower', mock: 'processor', op: 'createCard', rule: { mode: 'LATENCY', times: 1, latencyMs: 2000 }, tone: 'success' },
-  { title: 'Notification down', expect: 'Card is active; only the customer notification fails', mock: 'notification', op: 'send', rule: { mode: 'OFFLINE', times: -1 }, tone: 'success' },
-  { title: 'Activation declined', expect: 'Rejected, and the steps already done are undone', mock: 'processor', op: 'activateCard', rule: { mode: 'BUSINESS_ERROR', times: -1, code: 'ACTIVATION_DECLINED' }, tone: 'danger' },
-  { title: 'Processor offline', expect: 'After about 30 s, waits for you to retry or cancel', mock: 'processor', op: 'createCard', rule: { mode: 'OFFLINE', times: -1 }, tone: 'warning' },
-];
-
-const CALLBACKS: { mode: string; label: string; help: string }[] = [
-  { mode: 'NORMAL', label: 'Normal', help: 'Sent after 200 ms (default)' },
-  { mode: 'DELAY', label: 'Delay', help: 'Sent late, after the 10 s confirmation timer' },
-  { mode: 'DUPLICATE', label: 'Duplicate', help: 'Sent twice with the same event ID' },
-  { mode: 'NEVER', label: 'Never', help: 'Never sent: parks with CONFIRMATION_TIMEOUT' },
+  { title: 'Fails twice, then recovers', expect: 'Retries quietly; the card is still created once', mock: 'processor', op: 'createPhysicalCard', rule: { mode: 'SERVER_ERROR', times: 2 }, tone: 'success' },
+  { title: 'Response lost after success', expect: 'The retry finds the first result; no second order', mock: 'bureau', op: 'submit', rule: { mode: 'DROP_RESPONSE', times: 1 }, tone: 'success' },
+  { title: 'Slow screening', expect: 'The check just takes longer', mock: 'screening', op: 'sanctions', rule: { mode: 'LATENCY', times: 1, latencyMs: 2000 }, tone: 'success' },
+  { title: 'Notification down', expect: 'Messages fail; the card is still issued', mock: 'notification', op: 'send', rule: { mode: 'OFFLINE', times: -1 }, tone: 'success' },
+  { title: 'Card creation declined', expect: 'Rejected, and the steps already done are undone', mock: 'processor', op: 'createPhysicalCard', rule: { mode: 'BUSINESS_ERROR', times: -1, code: 'CREATION_DECLINED' }, tone: 'danger' },
+  { title: 'Core banking offline', expect: 'After about 30 s, waits for an operator to retry or cancel', mock: 'core-banking', op: 'setUpCardAccount', rule: { mode: 'OFFLINE', times: -1 }, tone: 'warning' },
 ];
 
 interface ProcessorCard {
@@ -68,6 +57,8 @@ interface ProcessorCard {
   limitMinor: number;
   productCode: string;
   replacedBy: string | null;
+  customerRef: string | null;
+  fundingType: string | null;
 }
 
 interface LogEntry {
@@ -112,11 +103,11 @@ export function DemoPage() {
 
   // Custom rule builder
   const [mock, setMock] = useState('processor');
-  const [op, setOp] = useState('createCard');
+  const [op, setOp] = useState('createPhysicalCard');
   const [mode, setMode] = useState<Mode>('SERVER_ERROR');
   const [times, setTimes] = useState('1');
   const [latencyMs, setLatencyMs] = useState('2000');
-  const [code, setCode] = useState('ACTIVATION_DECLINED');
+  const [code, setCode] = useState('CREATION_DECLINED');
 
   function customRule(): Record<string, unknown> {
     const rule: Record<string, unknown> = { mode, times: Number(times) };
@@ -126,8 +117,11 @@ export function DemoPage() {
   }
   const timesOk = /^-?\d+$/.test(times) && (Number(times) >= 1 || Number(times) === -1);
 
-  // Callbacks
-  const [delayMs, setDelayMs] = useState('15000');
+  // Partner events: buttons (default) or a clean order running by itself.
+  const [auto, setAuto] = useState(false);
+  useEffect(() => {
+    api.autoEvents(tenant).then((r) => setAuto(!!r.data.autoEvents)).catch(() => undefined);
+  }, [tenant]);
 
   // Processor cards and counters
   const [cards, setCards] = useState<ProcessorCard[] | null>(null);
@@ -165,11 +159,11 @@ export function DemoPage() {
             Simulator <Badge tone="warning">test environment</Badge>
           </h1>
           <p className="page-sub">
-            Make the test services misbehave, then issue a card to see how the system copes.
+            Make the test services misbehave, then apply for a card to see how the system copes.
           </p>
           <ol className="how-steps">
             <li>Pick a scenario below</li>
-            <li>Issue a new card</li>
+            <li>Apply for a new card</li>
             <li>Watch it on the request page</li>
             <li>Reset when you're done</li>
           </ol>
@@ -197,12 +191,12 @@ export function DemoPage() {
               tone="success"
               title={`"${applied}" is on`}
               actions={
-                <Link to={`/${tenant}/new?scenario=approved`} className="btn btn-primary btn-sm">
-                  Issue a card now →
+                <Link to={`/${tenant}/apply?scenario=approved`} className="btn btn-primary btn-sm">
+                  Apply for a card now →
                 </Link>
               }
             >
-              It affects the next card you issue for this bank.
+              It affects the next request for this bank.
             </Callout>
           )}
           <section className="card" data-tour="sim-active">
@@ -236,22 +230,6 @@ export function DemoPage() {
                     </li>
                   );
                 })}
-                {simState.callbacks.mode !== 'NORMAL' && (
-                  <li>
-                    <div>
-                      <strong>{describeCallbacks(simState.callbacks)}</strong>
-                      <div className="muted small">Processor confirmation callbacks</div>
-                    </div>
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-sm"
-                      disabled={!!busy}
-                      onClick={() => void run('cb-normal', 'Callbacks back to normal', () => sim.setCallbacks(tenant, 'NORMAL'))}
-                    >
-                      Switch off
-                    </button>
-                  </li>
-                )}
               </ul>
             )}
             <p className="muted small">
@@ -283,8 +261,8 @@ export function DemoPage() {
               ))}
             </div>
             <p className="muted small">
-              For identity-check outcomes (review or rejection), use the choices on the{' '}
-              <Link to={`/${tenant}/new`}>New card</Link> page instead.
+              For check outcomes (review, rejection, sanctions, fraud, credit), use the choices on the{' '}
+              <Link to={`/${tenant}/apply`}>Apply</Link> page instead.
             </p>
           </section>
 
@@ -350,38 +328,22 @@ export function DemoPage() {
           </section>
 
           <section className="card">
-            <h2>Confirmation callbacks</h2>
-            <p className="muted small">How the processor sends card confirmations to the platform's webhook.</p>
-            <div className="callback-grid">
-              {CALLBACKS.map((c) => (
-                <div key={c.mode} className="callback">
-                  <button
-                    type="button"
-                    className={`btn ${simState.callbacks.mode === c.mode ? 'btn-primary' : 'btn-secondary'}`}
-                    aria-pressed={simState.callbacks.mode === c.mode}
-                    disabled={!!busy}
-                    onClick={() => {
-                      const d = c.mode === 'DELAY' ? Number(delayMs) : undefined;
-                      void run(`cb-${c.mode}`, `Callbacks set to ${c.label.toLowerCase()}`, () => sim.setCallbacks(tenant, c.mode, d)).then(
-                        (ok) => ok && c.mode !== 'NORMAL' && markDone('simulate'),
-                      );
-                    }}
-                  >
-                    {c.label}
-                  </button>
-                  <span className="muted small">{c.help}</span>
-                  {c.mode === 'DELAY' && (
-                    <input
-                      aria-label="Delay in milliseconds"
-                      className="input-sm"
-                      value={delayMs}
-                      onChange={(e) => setDelayMs(e.target.value)}
-                      inputMode="numeric"
-                    />
-                  )}
-                </div>
-              ))}
-            </div>
+            <h2>Bureau and courier events</h2>
+            <p className="muted small">Who decides what the bureau and courier do next.</p>
+            <label className="check-row">
+              <input
+                type="checkbox"
+                checked={auto}
+                disabled={!!busy}
+                onChange={(e) => {
+                  const on = e.target.checked;
+                  void run('auto', on ? 'Clean orders run by themselves' : 'Events wait for buttons', () => api.setAutoEvents(tenant, on)).then(
+                    (ok) => ok && setAuto(on),
+                  );
+                }}
+              />{' '}
+              Clean orders run by themselves (accepted, made, dispatched, delivered)
+            </label>
           </section>
 
           <section className="card">
@@ -420,7 +382,7 @@ export function DemoPage() {
                       <th>Card ID</th>
                       <th>Status</th>
                       <th>Product</th>
-                      <th className="num">Limit</th>
+                      <th>Customer</th>
                       <th>Replaced by</th>
                     </tr>
                   </thead>
@@ -428,7 +390,13 @@ export function DemoPage() {
                     {cards.map((c) => (
                       <tr key={c.cardId}>
                         <td>
-                          <code>{c.cardId}</code>
+                          {c.fundingType ? (
+                            <Link to={`/${tenant}/cards/${encodeURIComponent(c.cardId)}`}>
+                              <code>{c.cardId}</code>
+                            </Link>
+                          ) : (
+                            <code>{c.cardId}</code>
+                          )}
                         </td>
                         <td>
                           <Badge tone={c.status === 'ACTIVE' ? 'success' : c.status === 'BLOCKED' || c.status === 'CANCELLED' ? 'danger' : 'neutral'}>
@@ -436,7 +404,7 @@ export function DemoPage() {
                           </Badge>
                         </td>
                         <td className="small">{c.productCode ?? '—'}</td>
-                        <td className="num">{formatMinor(c.limitMinor ?? 0)}</td>
+                        <td className="small">{c.customerRef ?? '—'}</td>
                         <td>{c.replacedBy ? <code>{c.replacedBy}</code> : <span className="muted">—</span>}</td>
                       </tr>
                     ))}

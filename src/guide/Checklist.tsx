@@ -18,32 +18,42 @@ interface Task {
 export function useChecklist(): Task[] {
   const tenant = useTenant();
   const items = useTracked();
-  const activeCard = items.find((i) => i.tenant === tenant && i.kind === 'card' && i.lastStatus === 'ACTIVE' && !i.gone);
+  const active = items.find((i) => i.tenant === tenant && i.kind === 'card' && i.lastStatus === 'ACTIVE' && i.cardId && !i.gone);
+  const cardPage = active ? `/${tenant}/cards/${encodeURIComponent(active.cardId!)}` : `/${tenant}/apply?scenario=approved`;
+  const cta = active ? 'Open your card' : 'Get a card first';
 
   return [
     {
       id: 'issue',
-      title: 'Issue a card',
-      text: 'Create a virtual card and watch it go live in about a second.',
+      title: 'Get a card to active',
+      text: 'Apply, approve the checks, press the bureau and courier buttons, then activate.',
       done: items.some((i) => i.kind === 'card' && i.lastStatus === 'ACTIVE'),
-      to: `/${tenant}/new?scenario=approved`,
-      cta: 'Issue a card',
+      to: `/${tenant}/apply?scenario=approved`,
+      cta: 'Apply',
     },
     {
       id: 'review',
-      title: 'Make a review decision',
-      text: 'Issue a card that needs an identity review, then approve or reject it.',
+      title: 'Decide as an operator',
+      text: 'Switch to the Operator view and approve or reject a request.',
       done: prefs.get('did.review', '') === '1',
-      to: `/${tenant}/new?scenario=review`,
-      cta: 'Try a review',
+      to: `/${tenant}/ops`,
+      cta: 'Open the queue',
     },
     {
-      id: 'reissue',
-      title: 'Reissue a card',
-      text: 'Replace an active card as if it were lost or stolen.',
-      done: items.some((i) => i.kind === 'reissue'),
-      to: activeCard ? `/${tenant}/requests/${encodeURIComponent(activeCard.id)}#reissue` : `/${tenant}/new?scenario=approved`,
-      cta: activeCard ? 'Open an active card' : 'Issue a card first',
+      id: 'problem',
+      title: 'Report a problem',
+      text: 'Lose a card: it is blocked at once, then reissued.',
+      done: items.some((i) => i.kind === 'case'),
+      to: cardPage,
+      cta,
+    },
+    {
+      id: 'change',
+      title: 'Replace or renew a card',
+      text: 'Replace a damaged card, or make one expire soon and run the renewal check.',
+      done: items.some((i) => i.journey === 'REPLACE' || i.journey === 'RENEW'),
+      to: cardPage,
+      cta,
     },
     {
       id: 'recon',
@@ -55,8 +65,8 @@ export function useChecklist(): Task[] {
     },
     {
       id: 'simulate',
-      title: 'Simulate a failure',
-      text: 'Make the processor misbehave and see how a request recovers.',
+      title: 'Make a partner fail',
+      text: 'Take a partner offline and see how a request recovers.',
       done: prefs.get('did.simulate', '') === '1',
       to: `/${tenant}/demo`,
       cta: 'Open simulator',

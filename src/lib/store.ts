@@ -1,18 +1,21 @@
 import { useSyncExternalStore } from 'react';
-import type { CardStatus, ReissueReason, Tenant } from '../api/types';
+import type { CardStatus, FundingType, Journey, RequestStatus, Tenant } from '../api/types';
 
 /**
- * The backend has no list endpoints (planned for Milestone 7), so the UI
- * remembers every key it creates in localStorage. This is that memory.
+ * The UI remembers every key it creates in localStorage. The backend now has a small list endpoint
+ * (from Temporal visibility), which the operator queue uses; this memory is the fallback, and keeps
+ * what visibility does not, such as the inputs a request was created with.
  */
 
-export type TrackedKind = 'card' | 'reissue' | 'recon';
+/** 'card' is every physical journey (issue, replace, reissue, renew); 'case' is a recovery case. */
+export type TrackedKind = 'card' | 'case' | 'recon';
 
 export interface CardInput {
+  fundingType: FundingType;
   productCode: string;
   customerRef: string;
   accountRef: string;
-  spendLimitMinor: number;
+  requestedLimitMinor?: number;
 }
 
 export interface TrackedItem {
@@ -23,6 +26,10 @@ export interface TrackedItem {
   updatedAt: number;
   /** Last status seen by polling (card status, or recon run status). */
   lastStatus?: CardStatus | 'RUNNING' | 'COMPLETED' | 'FAILED';
+  requestStatus?: RequestStatus | null;
+  journey?: Journey | null;
+  /** Who the request waits for: OPERATOR or CUSTOMER. */
+  pendingActor?: string | null;
   reasonCode?: string | null;
   finished?: boolean;
   parked?: boolean;
@@ -30,17 +37,16 @@ export interface TrackedItem {
   gone?: boolean;
   cardId?: string | null;
   input?: CardInput;
-  // Reissue-specific
+  // Journeys that start from an existing card
   oldCardId?: string;
-  newCardRequestId?: string;
-  reissueReason?: ReissueReason;
-  /** Set on a card request that is the replacement of a reissue. */
-  reissueId?: string;
+  /** The problem or change reason, e.g. LOST or DAMAGED. */
+  reason?: string;
   // Recon-specific
   discrepancyCount?: number;
 }
 
-const STORAGE_KEY = 'card-console.tracked.v1';
+// v2: physical journeys. Virtual-era items (v1) are not read back.
+const STORAGE_KEY = 'card-console.tracked.v2';
 
 const itemKey = (i: Pick<TrackedItem, 'tenant' | 'kind' | 'id'>) => `${i.tenant}:${i.kind}:${i.id}`;
 

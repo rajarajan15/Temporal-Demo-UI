@@ -1,35 +1,48 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { api } from '../api/client';
+import type { CardState } from '../api/types';
 import { RequestItem } from '../components/RequestItem';
+import { StatusBadge } from '../components/ui';
 import { Checklist } from '../guide/Checklist';
 import { useTour } from '../guide/TourProvider';
 import { needsDecision } from '../lib/describe';
 import { useTracked } from '../lib/store';
-import { useBackgroundRefresh } from '../lib/sync';
+import { useBackgroundRefresh, useListSync } from '../lib/sync';
 import { TENANT_NAMES, useTenant } from '../lib/tenant';
+import { useView } from '../lib/view';
 
+/** Customer home: my cards and requests, and what is waiting for me. Operators land on the queue. */
 export function HomePage() {
   const tenant = useTenant();
   const { start } = useTour();
+  const { view, customerRef } = useView();
   const all = useTracked();
+  useListSync(tenant, { open: true });
   const items = useMemo(
     () => all.filter((i) => i.tenant === tenant && i.kind !== 'recon').sort((a, b) => b.createdAt - a.createdAt),
     [all, tenant],
   );
   useBackgroundRefresh(tenant, items);
+  const cards = useMyCards(tenant, customerRef);
 
-  const waiting = items.filter((i) => needsDecision(i));
-  const inProgress = items.filter((i) => !i.finished && !i.gone && !i.parked);
-  const active = items.filter((i) => i.lastStatus === 'ACTIVE' && !i.gone);
-  const recent = items.slice(0, 5);
+  const waiting = items.filter((i) => needsDecision(i, view));
+  const inProgress = items.filter((i) => !i.finished && !i.gone);
+  const operator = view === 'operator';
 
   return (
     <div className="page">
       <div className="home-hero">
         <div>
-          <div className="eyebrow eyebrow-muted">{TENANT_NAMES[tenant]}</div>
-          <h1>What would you like to do?</h1>
-          <p className="page-sub">Issue virtual cards, follow their progress live, and step in when a request needs a decision.</p>
+          <div className="eyebrow eyebrow-muted">
+            {TENANT_NAMES[tenant]} · {operator ? 'Operator' : 'Customer'} view
+          </div>
+          <h1>{operator ? 'What needs a decision?' : 'What would you like to do?'}</h1>
+          <p className="page-sub">
+            {operator
+              ? 'Decide on requests, follow production and delivery, and run the renewal check.'
+              : 'Apply for a debit or credit card, follow it to your door, activate it, and get help if something goes wrong.'}
+          </p>
         </div>
         <button type="button" className="btn btn-ghost btn-sm" onClick={() => start('main')}>
           ▶ Take the tour
@@ -37,44 +50,62 @@ export function HomePage() {
       </div>
 
       <div className="action-tiles">
-        <Link to={`/${tenant}/new`} className="action-tile action-primary">
-          <span className="action-icon" aria-hidden>
-            +
-          </span>
-          <span className="action-title">Issue a card</span>
-          <span className="action-text">Create a virtual card in a few clicks</span>
-        </Link>
-        <Link to={`/${tenant}/requests${waiting.length ? '?filter=action' : ''}`} className={`action-tile${waiting.length ? ' action-warn' : ''}`}>
-          <span className="action-icon" aria-hidden>
-            {waiting.length || '✓'}
-          </span>
-          <span className="action-title">{waiting.length ? `${waiting.length === 1 ? 'Request needs' : 'Requests need'} attention` : 'Nothing needs attention'}</span>
-          <span className="action-text">
-            {inProgress.length} in progress · {active.length} active
-          </span>
-        </Link>
-        <Link to={`/${tenant}/reconciliation`} className="action-tile">
-          <span className="action-icon" aria-hidden>
-            ⇄
-          </span>
-          <span className="action-title">Reconcile cards</span>
-          <span className="action-text">Check the processor and platform agree</span>
-        </Link>
+        {operator ? (
+          <>
+            <Link to={`/${tenant}/ops`} className={`action-tile${waiting.length ? ' action-warn' : ' action-primary'}`}>
+              <span className="action-icon" aria-hidden>
+                {waiting.length || '✓'}
+              </span>
+              <span className="action-title">Decision queue</span>
+              <span className="action-text">{waiting.length ? `${waiting.length} waiting` : 'Nothing is waiting'}</span>
+            </Link>
+            <Link to={`/${tenant}/ops/production`} className="action-tile">
+              <span className="action-icon" aria-hidden>
+                ⚙
+              </span>
+              <span className="action-title">Production and delivery</span>
+              <span className="action-text">Cards at the bureau and with the courier</span>
+            </Link>
+            <Link to={`/${tenant}/ops/renewals`} className="action-tile">
+              <span className="action-icon" aria-hidden>
+                ↻
+              </span>
+              <span className="action-title">Renewal check</span>
+              <span className="action-text">Find cards nearing expiry</span>
+            </Link>
+          </>
+        ) : (
+          <>
+            <Link to={`/${tenant}/apply`} className="action-tile action-primary">
+              <span className="action-icon" aria-hidden>
+                +
+              </span>
+              <span className="action-title">Apply for a card</span>
+              <span className="action-text">Debit or credit, in six short steps</span>
+            </Link>
+            <Link to={`/${tenant}/requests${waiting.length ? '?filter=action' : ''}`} className={`action-tile${waiting.length ? ' action-warn' : ''}`}>
+              <span className="action-icon" aria-hidden>
+                {waiting.length || '✓'}
+              </span>
+              <span className="action-title">{waiting.length ? 'Waiting for you' : 'Nothing is waiting for you'}</span>
+              <span className="action-text">{inProgress.length} in progress</span>
+            </Link>
+          </>
+        )}
       </div>
 
       <div className="home-grid">
         <div className="home-main">
           <section className="card" data-tour="attention">
             <div className="card-head">
-              <h2>Needs your attention</h2>
+              <h2>{operator ? 'Waiting for an operator' : 'Waiting for you'}</h2>
               {waiting.length > 0 && <span className="badge badge-warning">{waiting.length}</span>}
             </div>
             {waiting.length === 0 ? (
               <div className="soft-empty">
-                <p>Nothing is waiting for you right now.</p>
+                <p>Nothing is waiting right now.</p>
                 <p className="muted small">
-                  Want to see how reviews work?{' '}
-                  <Link to={`/${tenant}/new?scenario=review`}>Issue a card that needs review →</Link>
+                  <Link to={`/${tenant}/apply?scenario=approved`}>Apply for a card →</Link>
                 </p>
               </div>
             ) : (
@@ -86,21 +117,47 @@ export function HomePage() {
             )}
           </section>
 
+          {!operator && (
+            <section className="card" data-tour="my-cards">
+              <div className="card-head">
+                <h2>My cards</h2>
+                {customerRef && <span className="muted small">{customerRef}</span>}
+              </div>
+              {cards.length === 0 ? (
+                <p className="muted small">No cards yet.</p>
+              ) : (
+                <ul className="req-list">
+                  {cards.map((c) => (
+                    <li key={c.cardId} className="req-item">
+                      <Link to={`/${tenant}/cards/${encodeURIComponent(c.cardId)}`} className="req-main">
+                        <div className="req-title">{c.fundingType === 'CREDIT' ? 'Credit card' : 'Debit card'}</div>
+                        <div className="req-sub mono">{c.cardId}</div>
+                      </Link>
+                      <div className="req-side">
+                        <StatusBadge status={c.status} finished />
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          )}
+
           <section className="card">
             <div className="card-head">
               <h2>Recent requests</h2>
               {items.length > 0 && <Link to={`/${tenant}/requests`}>View all ({items.length}) →</Link>}
             </div>
-            {recent.length === 0 ? (
+            {items.length === 0 ? (
               <div className="soft-empty">
-                <p>You haven't created any requests yet.</p>
-                <Link to={`/${tenant}/new`} className="btn btn-primary btn-sm">
-                  Issue your first card
+                <p>No requests yet.</p>
+                <Link to={`/${tenant}/apply`} className="btn btn-primary btn-sm">
+                  Apply for your first card
                 </Link>
               </div>
             ) : (
               <ul className="req-list">
-                {recent.map((i) => (
+                {items.slice(0, 5).map((i) => (
                   <RequestItem key={`${i.kind}:${i.id}`} item={i} />
                 ))}
               </ul>
@@ -114,4 +171,25 @@ export function HomePage() {
       </div>
     </div>
   );
+}
+
+function useMyCards(tenant: ReturnType<typeof useTenant>, customerRef: string): CardState[] {
+  const [cards, setCards] = useState<CardState[]>([]);
+  useEffect(() => {
+    let stopped = false;
+    setCards([]);
+    if (!customerRef) return;
+    const load = () =>
+      api
+        .customerCards(tenant, customerRef)
+        .then((r) => !stopped && setCards(r.data.cards))
+        .catch(() => undefined);
+    void load();
+    const t = setInterval(() => void load(), 4000);
+    return () => {
+      stopped = true;
+      clearInterval(t);
+    };
+  }, [tenant, customerRef]);
+  return cards;
 }

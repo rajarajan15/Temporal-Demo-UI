@@ -70,155 +70,413 @@ function helpers(page) {
   return { text, waitFor, waitText, clickText, exists };
 }
 
-/** Issues a card through the New card page and returns the request URL. */
-async function issue(page, h, { tenant = 'bank-a', scenario = 'approved' } = {}) {
-  await page.goto(`${BASE}/${tenant}/new?scenario=${scenario}`, { waitUntil: 'networkidle0' });
-  await page.click('button[type=submit]');
-  await h.waitFor(() => location.pathname.includes('/requests/'), null, 10000);
+/** Switches between the Customer and Operator views in the top bar. */
+async function view(page, h, name) {
+  await h.clickText('.view-switch button', name);
+  await h.waitFor((v) => document.querySelector(`.app.view-${v}`), name.toLowerCase());
+}
+
+/** Applies for a card through the wizard, as the customer, and returns the request ID. */
+async function apply(page, h, { tenant = 'bank-a', scenario = 'approved', auto = true, details } = {}) {
+  await page.goto(`${BASE}/${tenant}/apply?scenario=${scenario}`, { waitUntil: 'networkidle0' });
+  const next = () => page.click('[data-tour=wizard-next]');
+  await h.waitText('.pick.selected', /./);
+  await next(); // card -> fees
+  await page.waitForSelector('#disclosure');
+  await page.click('#disclosure');
+  await next();
+  await page.waitForSelector('#customerRef');
+  if (details) await details();
+  await next();
+  await page.waitForSelector('#consent');
+  expect(!(await page.$eval('#consent', (e) => e.checked)), 'consent must start unticked');
+  await page.click('#consent');
+  await next();
+  await h.waitText('h2', /Documents/);
+  await next();
+  await page.waitForSelector('#mode');
+  await page.select('#mode', auto ? 'AUTOMATIC' : 'ASK');
+  await next();
+  await h.waitFor(() => location.pathname.includes('/requests/'), null, 15000);
+  return decodeURIComponent(page.url().split('/requests/')[1]);
+}
+
+/** Presses a decision button in the panel, once the panel shows this title. */
+async function decide(page, h, title, button, timeout = 20000) {
+  await h.waitText('.hero-title', title, timeout);
+  await h.clickText('.review button', button, timeout);
+}
+
+/** Presses a partner event in the demo panel. */
+async function event(page, type, timeout = 25000) {
+  const sel = `[data-event=${type}]:not([disabled])`;
+  await page.waitForSelector(sel, { timeout }).catch(() => {
+    throw new Check(`partner event ${type} never became possible`);
+  });
+  await page.$eval(sel, (e) => e.click());
+}
+
+async function fulfil(page) {
+  for (const type of ['BUREAU_ACCEPTED', 'CARD_PRODUCED', 'DISPATCHED', 'DELIVERED']) await event(page, type);
+}
+
+async function enterOtp(page, h, code) {
+  await h.waitText('.hero-title', /one-time password/, 20000);
+  await page.waitForSelector('#otp');
+  if (!code) {
+    await h.waitText('.otp-row .field-hint', /\d{6}/);
+    code = /\d{6}/.exec(await h.text('.otp-row .field-hint'))[0];
+  }
+  await page.type('#otp', code);
+  await h.clickText('.review button', 'Verify');
+  return code;
+}
+
+async function activate(page, h, { pin = true } = {}) {
+  await decide(page, h, /card has arrived/, 'Activate card');
+  const code = await enterOtp(page, h);
+  if (pin) {
+    await h.waitText('.hero-title', /set your pin/);
+    await page.type('#pin', '4826');
+    await page.type('#pin-again', '4826');
+    await h.clickText('.review button', 'Set PIN');
+  }
+  await decide(page, h, /card controls/, 'Keep defaults');
+  return code;
+}
+
+/** An active card through the UI, in automatic mode. Returns the request ID; the page stays on it. */
+async function activeCard(page, h, opts) {
+  const id = await apply(page, h, opts);
+  await fulfil(page);
+  await activate(page, h);
+  await h.waitText('.hero-title', /card is active/, 30000);
+  return id;
+}
+
+async function openCard(page, h) {
+  await h.clickText('.hero-actions a', 'Open the card');
+  await page.waitForSelector('[data-card-status]');
   return page.url();
 }
 
+const cardStatus = (h, status, timeout) =>
+  h.waitFor((s) => document.querySelector('[data-card-status]')?.getAttribute('data-card-status') === s, status, timeout).catch(() => {
+    throw new Check(`card never became ${status}`);
+  });
+
+const stepClass = (page, name) => page.$eval(`[data-step=${name}]`, (e) => e.className).catch(() => '');
+
 const scenarios = {
-  async 'happy-path'(page, h) {
-    await issue(page, h);
-    await h.waitText('.hero-title', /card is active/);
-    expect((await page.$$('.tl-state-done')).length === 7, 'all 7 steps should be done');
+  async 'debit-ask-every-decision'(page, h) {
+    await apply(page, h, { auto: false });
+    await h.waitText('.hero-title', /waiting for the bank/);
+    expect(!(await h.exists('.review button', 'Approve')), 'the customer must not see approval buttons');
+    await view(page, h, 'Operator');
+    await decide(page, h, /KYC review/, 'Approve');
+    await decide(page, h, /sanctions/, 'Clear');
+    await decide(page, h, /fraud check/, 'Clear');
+    await decide(page, h, /final decision/, 'Approve');
+    await fulfil(page);
+    await h.waitText('.hero-title', /waiting for the customer/, 20000);
+    await view(page, h, 'Customer');
+    await activate(page, h);
+    await h.waitText('.hero-title', /card is active/, 30000);
+    const ids = await page.$$eval('.tl-spec', (els) => els.map((e) => e.textContent));
+    expect(ids.length === 47 && ids[0] === '1' && ids[46] === '47', `all 47 spec steps should be listed, saw ${ids.length}`);
+    expect((await page.$$('.stage-done')).length === 6, 'all six stages should be done');
+    expect((await stepClass(page, 'assessCredit')).includes('skipped'), 'credit assessment is not needed for debit');
+    await openCard(page, h);
+    await cardStatus(h, 'ACTIVE');
   },
 
-  async 'review-approve'(page, h) {
-    await issue(page, h, { scenario: 'review' });
-    await h.waitText('.hero-title', /waiting for your decision/);
-    expect(await h.exists('.timeline .badge', 'Waiting for decision'), 'KYC step should show it is waiting');
-    await h.clickText('.review button', 'Approve');
-    await h.waitText('.hero-title', /card is active/);
+  async 'pin-and-otp-never-leave-the-page'(page, h) {
+    const bodies = [];
+    page.on('request', (r) => bodies.push(`${r.url()} ${r.postData() ?? ''}`));
+    await apply(page, h);
+    await fulfil(page);
+    const code = await activate(page, h);
+    await h.waitText('.hero-title', /card is active/, 30000);
+    expect(!bodies.some((b) => b.includes('4826')), 'the PIN must not be sent anywhere');
+    const withCode = bodies.filter((b) => b.includes(code));
+    expect(withCode.length === 1 && withCode[0].includes('/otp'), 'the code goes only to the OTP endpoint');
   },
 
-  async 'review-reject'(page, h) {
-    await issue(page, h, { scenario: 'review' });
-    await h.waitText('.hero-title', /waiting for your decision/);
+  async 'credit-lower-offer'(page, h) {
+    await apply(page, h, { scenario: 'credit-offer', auto: false });
+    await view(page, h, 'Operator');
+    await decide(page, h, /KYC review/, 'Approve');
+    await decide(page, h, /sanctions/, 'Clear');
+    await decide(page, h, /fraud check/, 'Clear');
+    await decide(page, h, /credit decision/, 'Offer lower limit');
+    await h.waitText('.hero-title', /waiting for the customer/);
+    await view(page, h, 'Customer');
+    await h.waitText('.review-hint', /250\.00/);
+    await decide(page, h, /lower limit is offered/, 'Accept');
+    await view(page, h, 'Operator');
+    await decide(page, h, /final decision/, 'Approve');
+    await page.waitForSelector('[data-event=BUREAU_ACCEPTED]', { timeout: 25000 });
+    await h.waitText('[data-tour=details]', /approved limit250\.00/i);
+    await h.waitText('[data-tour=actions]', /can't be cancelled/);
+  },
+
+  async 'kyc-rejected-with-reason'(page, h) {
+    await apply(page, h, { scenario: 'review' });
+    await view(page, h, 'Operator');
+    await h.waitText('.hero-title', /KYC review/);
+    expect(await page.$$eval('.review button', (b) => b.find((x) => x.textContent.includes('Reject')).disabled), 'reject needs a reason first');
+    await page.select('#reject-reason', 'KYC_DOCUMENTS_INVALID');
     await h.clickText('.review button', 'Reject');
     await h.waitText('.hero-title', /request rejected/);
-    await h.waitText('.hero-text', /operator rejected/);
+    await view(page, h, 'Customer');
+    await h.waitText('.hero-text', /documents could not be accepted.*undone/);
   },
 
-  async 'kyc-rejected-try-again'(page, h) {
-    await issue(page, h, { scenario: 'rejected' });
-    await h.waitText('.hero-title', /request rejected/);
-    await h.waitText('.hero-text', /failed the identity check/);
-    await h.clickText('.hero-actions a', 'Try again with these details');
-    await h.waitText('.pick.selected', /approved/);
-    const ref = await page.$eval('#customerRef', (e) => e.value);
-    expect(ref.startsWith('customer-'), `customer should be switched back to an approvable one, got ${ref}`);
+  async 'missing-document'(page, h) {
+    await apply(page, h, { scenario: 'missing-docs' });
+    await decide(page, h, /more information needed/, 'Send the information');
+    await view(page, h, 'Operator');
+    await decide(page, h, /final decision/, 'Approve');
+    await page.waitForSelector('[data-event=BUREAU_ACCEPTED]', { timeout: 25000 });
   },
 
-  async 'over-limit'(page, h) {
-    await page.goto(`${BASE}/bank-a/new?scenario=over-limit`, { waitUntil: 'networkidle0' });
-    await h.waitText('.expect', /limit is too high/);
-    await page.click('button[type=submit]');
-    await h.waitText('.hero-title', /request rejected/);
-    await h.waitText('.hero-text', /outside what policy allows/);
+  async 'fraud-hold'(page, h) {
+    await apply(page, h, { scenario: 'fraud' });
+    await view(page, h, 'Operator');
+    await decide(page, h, /fraud check/, 'Hold');
+    await decide(page, h, /on fraud hold/, 'Clear');
+    await decide(page, h, /final decision/, 'Approve');
+    await page.waitForSelector('[data-event=BUREAU_ACCEPTED]', { timeout: 25000 });
   },
 
-  async 'confirmation-timeout'(page, h) {
-    await mock('PUT', '/callbacks/bank-a', { mode: 'NEVER' });
-    await issue(page, h);
-    await h.waitText('.hero-title', /waiting for your decision/, 25000);
-    await h.waitText('.hero-text', /didn't confirm/);
+  async 'raiser-cannot-approve'(page, h) {
+    await apply(page, h, {
+      details: async () => {
+        await page.select('#channel', 'BRANCH');
+        await page.waitForSelector('#raisedBy');
+        await page.$eval('#raisedBy', (e) => e.select());
+        await page.type('#raisedBy', 'ops-1');
+      },
+    });
+    await view(page, h, 'Operator');
+    await h.waitText('.hero-title', /final decision/, 20000);
     await h.clickText('.review button', 'Approve');
-    await h.waitText('.hero-title', /card is active/);
+    await h.waitText('.review .callout-danger', /cannot approve/);
+    await page.$eval('[aria-label="Acting as"]', (e) => e.select());
+    await page.type('[aria-label="Acting as"]', 'ops-9');
+    await h.clickText('.review button', 'Approve');
+    await page.waitForSelector('[data-event=BUREAU_ACCEPTED]', { timeout: 25000 });
   },
 
-  async 'retries-exhausted-retry'(page, h) {
-    await mock('PUT', '/failures/bank-a/processor/createCard', { mode: 'OFFLINE', times: -1 });
-    await issue(page, h);
-    await h.waitText('.hero-title', /waiting for your decision/, 90000);
-    await h.waitText('.hero-text', /"Create card" kept failing/);
-    await mock('POST', '/reset'); // processor back online
-    await h.clickText('.review button', 'Retry the step');
-    await h.waitText('.hero-title', /card is active/, 30000);
+  async 'frozen-account'(page, h) {
+    await apply(page, h, { scenario: 'frozen' });
+    await h.waitText('.hero-title', /request rejected/, 20000);
+    await h.waitText('.hero-text', /frozen, dormant or closed/);
   },
 
-  async 'retries-exhausted-cancel'(page, h) {
-    await mock('PUT', '/failures/bank-a/processor/createCard', { mode: 'OFFLINE', times: -1 });
-    await issue(page, h);
-    await h.waitText('.hero-title', /waiting for your decision/, 90000);
-    await h.clickText('.review button', 'Cancel and undo');
-    await h.waitText('.hero-title', /request cancelled/, 20000);
-  },
-
-  async 'activation-declined-rollback'(page, h) {
-    await mock('PUT', '/failures/bank-a/processor/activateCard', { mode: 'BUSINESS_ERROR', times: -1, code: 'ACTIVATION_DECLINED' });
-    await issue(page, h);
-    await h.waitText('.hero-title', /request rejected/);
-    await h.waitText('.hero-text', /declined to activate.*undone/);
-    expect(await h.exists('.tl-divider', 'Undoing'), 'timeline should show the rollback section');
-    expect((await page.$$('.tl-state-compensated')).length >= 2, 'undo steps should be marked undone');
-  },
-
-  async 'compensation-failed'(page, h) {
-    await mock('PUT', '/failures/bank-a/processor/activateCard', { mode: 'BUSINESS_ERROR', times: -1, code: 'ACTIVATION_DECLINED' });
-    await mock('PUT', '/failures/bank-a/processor/resetLimits', { mode: 'BUSINESS_ERROR', times: -1, code: 'RESET_REFUSED' });
-    await issue(page, h);
-    await h.waitText('.hero-title', /needs manual cleanup/, 30000);
-    await page.goto(`${BASE}/bank-a`, { waitUntil: 'networkidle0' });
-    await h.waitText('[data-tour=attention]', /manual cleanup|Undoing the completed steps failed/);
-  },
-
-  async 'cancel-request'(page, h) {
-    await mock('PUT', '/callbacks/bank-a', { mode: 'DELAY', delayMs: 15000 });
-    await issue(page, h);
-    await h.waitText('.hero-text', /waiting for the processor/);
+  async 'cancel-before-the-bureau'(page, h) {
+    await apply(page, h, { auto: false });
+    await h.waitText('.hero-title', /waiting for the bank/);
     await h.clickText('[data-tour=actions] button', 'Cancel request');
     await h.clickText('.panel-danger button', 'Cancel request');
-    await h.waitText('.hero-title', /request cancelled/, 20000);
-    expect(await h.exists('.timeline .badge', 'Stopped'), 'the interrupted step should show as stopped');
-    expect(!(await h.exists('.timeline .badge', 'Waiting for processor')), 'nothing should look live on a cancelled request');
+    await h.waitText('.hero-title', /request ended/, 20000);
+    expect(await h.exists('.tl-divider', 'Undoing'), 'undo steps should be shown');
+    expect(!(await h.exists('.timeline .badge', 'Waiting for decision')), 'nothing should look live on a cancelled request');
   },
 
-  async 'reissue-and-guard'(page, h) {
-    const original = await issue(page, h);
-    await h.waitText('.hero-title', /card is active/);
-    await h.clickText('[data-tour=actions] button', 'Reissue this card');
-    await h.clickText('.segmented button', 'Stolen');
-    await h.clickText('form.panel button[type=submit]', 'Reissue card');
-    await h.waitFor(() => location.pathname.includes('/reissues/'), null, 10000);
-    await h.waitText('.hero-title', /replacement is active/, 20000);
-    await page.goto(original, { waitUntil: 'networkidle0' });
-    await h.waitText('.hero-title', /has been replaced/);
-    expect(!(await h.exists('button', 'Reissue this card')), 'a replaced card must not offer another reissue');
+  async 'retries-exhausted-then-retry'(page, h) {
+    await mock('PUT', '/failures/bank-a/core-banking/setUpCardAccount', { mode: 'OFFLINE', times: -1 });
+    await apply(page, h);
+    await view(page, h, 'Operator');
+    await h.waitText('.hero-title', /a step needs you/, 90000);
+    await mock('PUT', '/failures/bank-a/core-banking/setUpCardAccount', { mode: 'OFFLINE', times: 0 });
+    await h.clickText('.review button', 'Retry');
+    await page.waitForSelector('[data-event=BUREAU_ACCEPTED]', { timeout: 30000 });
+  },
+
+  async 'creation-declined-rolls-back'(page, h) {
+    await mock('PUT', '/failures/bank-a/processor/createPhysicalCard', { mode: 'BUSINESS_ERROR', times: -1, code: 'CREATION_DECLINED' });
+    await apply(page, h);
+    await h.waitText('.hero-title', /request rejected/, 20000);
+    expect((await page.$$('.tl-state-compensated')).length >= 3, 'fee, account and application should be undone');
+  },
+
+  async 'bureau-reject-then-remake'(page, h) {
+    await apply(page, h);
+    await event(page, 'BUREAU_REJECTED');
+    await view(page, h, 'Operator');
+    await decide(page, h, /bureau rejected/, 'Retry');
+    await event(page, 'BUREAU_ACCEPTED');
+    await event(page, 'QC_FAILED');
+    await event(page, 'BUREAU_ACCEPTED');
+    await event(page, 'CARD_PRODUCED');
+    await page.waitForSelector('[data-event=DISPATCHED]', { timeout: 25000 });
+    await h.waitText('[data-tour=details]', /faulty cards remade1/i);
+  },
+
+  async 'failed-delivery-destroyed'(page, h) {
+    await apply(page, h);
+    for (const type of ['BUREAU_ACCEPTED', 'CARD_PRODUCED', 'DISPATCHED', 'DELIVERY_FAILED', 'DISPATCHED', 'DELIVERY_FAILED']) await event(page, type);
+    await h.waitText('.hero-title', /request ended/, 60000);
+    await h.waitText('.hero-text', /could not be delivered.*undone/);
+  },
+
+  async 'otp-lockout'(page, h) {
+    await apply(page, h);
+    await fulfil(page);
+    await decide(page, h, /card has arrived/, 'Activate card');
+    for (const left of [2, 1]) {
+      await enterOtp(page, h, '000000');
+      await h.waitText('.otp-row .field-hint', new RegExp(`${left} attempt`));
+    }
+    await enterOtp(page, h, '000000');
+    await h.waitText('.hero-title', /waiting for the bank/);
+    await view(page, h, 'Operator');
+    await decide(page, h, /locked after wrong codes/, 'Retry');
+    await view(page, h, 'Customer');
+    await enterOtp(page, h);
+    await h.waitText('.hero-title', /set your pin/);
+  },
+
+  async 'lost-card-reissued'(page, h) {
+    await activeCard(page, h);
+    const oldCard = await openCard(page, h);
+    await page.click('[data-problem=LOST]');
+    await h.waitFor(() => location.pathname.includes('/cases/'));
+    await decide(page, h, /recent transactions/, 'All are mine');
+    await h.waitText('.hero-title', /what next/);
+    expect(await page.$$eval('.review button', (b) => b.find((x) => x.textContent.includes('Send a new card')).disabled), 'a new card needs consent');
+    await page.click('#next-consent');
+    await h.clickText('.review button', 'Send a new card');
+    await h.waitText('.hero-title', /case closed/);
+    await h.clickText('.hero-actions a', 'Follow the reissue');
+    await fulfil(page);
+    await activate(page, h);
+    await h.waitText('.hero-title', /card is active/, 30000);
+    await page.goto(oldCard, { waitUntil: 'networkidle0' });
+    await cardStatus(h, 'CLOSED');
+    expect(!(await page.$('[data-problem]')), 'nothing can be reported for a closed card');
+  },
+
+  async 'misplaced-then-found'(page, h) {
+    await activeCard(page, h);
+    const card = await openCard(page, h);
+    await page.click('[data-problem=MISPLACED]');
+    await decide(page, h, /recent transactions/, 'All are mine');
+    await decide(page, h, /did you find/, 'I found it');
+    await enterOtp(page, h);
+    await h.waitText('.hero-title', /case closed/);
+    await page.goto(card, { waitUntil: 'networkidle0' });
+    await cardStatus(h, 'ACTIVE');
+  },
+
+  async 'close-card'(page, h) {
+    await activeCard(page, h);
+    const card = await openCard(page, h);
+    await page.click('[data-problem=CLOSE_REQUESTED]');
+    await h.waitText('.hero-title', /case closed/, 20000);
+    await page.goto(card, { waitUntil: 'networkidle0' });
+    await cardStatus(h, 'CLOSED');
+  },
+
+  async 'damaged-card-replaced'(page, h) {
+    await activeCard(page, h);
+    const oldCard = await openCard(page, h);
+    await page.click('#change-consent');
+    await h.clickText('button', 'Replace a damaged card');
+    await h.waitFor(() => location.pathname.includes('/requests/'));
+    await enterOtp(page, h);
+    await fulfil(page);
+    await activate(page, h, { pin: false });
+    await h.waitText('.hero-title', /card is active/, 30000);
+    expect((await stepClass(page, 'setPin')).includes('skipped'), 'the PIN carries over');
+    await page.goto(oldCard, { waitUntil: 'networkidle0' });
+    await cardStatus(h, 'REPLACED');
+  },
+
+  async renewal(page, h) {
+    await activeCard(page, h);
+    const oldCard = await openCard(page, h);
+    await h.clickText('.demo-panel button', 'Make a purchase');
+    await h.waitText('.demo-panel .callout', /approved/);
+    await h.clickText('.demo-panel button', 'Make it expire soon');
+    await h.waitText('.demo-panel .callout', /expires in 4 minutes/);
+    await view(page, h, 'Operator');
+    await page.goto(`${BASE}/bank-a/ops/renewals`, { waitUntil: 'networkidle0' });
+    await h.clickText('button', 'Run renewal check');
+    await h.waitText('.callout-success', /1 renewal\(s\) started/, 20000);
+    // Earlier runs leave renewals in the list, so open this customer's.
+    const customer = await page.evaluate(() => localStorage.getItem('card-console.pref.customerRef'));
+    await h.clickText('[data-renewals] a', customer);
+    await h.waitText('.hero-title', /waiting for the customer/, 20000);
+    await view(page, h, 'Customer');
+    await decide(page, h, /being renewed/, 'Send me the new card');
+    await fulfil(page);
+    await activate(page, h, { pin: false });
+    await h.waitText('.hero-title', /card is active/, 30000);
+    await page.goto(oldCard, { waitUntil: 'networkidle0' });
+    await cardStatus(h, 'CLOSED');
+  },
+
+  async 'atm-capture-in-the-queue'(page, h) {
+    await activeCard(page, h);
+    const card = await openCard(page, h);
+    await h.clickText('.demo-panel button', 'ATM keeps the card');
+    // Started by the bank, so it can only be found through the list endpoint.
+    await view(page, h, 'Operator');
+    await page.goto(`${BASE}/bank-a/ops`, { waitUntil: 'networkidle0' });
+    await h.clickText('[data-tour=queue] .req-main', 'Problem case', 20000);
+    await decide(page, h, /captured by an ATM/, 'Destroy');
+    await view(page, h, 'Customer');
+    await decide(page, h, /what next/, 'Nothing for now');
+    await h.waitText('.hero-title', /case closed/);
+    await page.goto(card, { waitUntil: 'networkidle0' });
+    await cardStatus(h, 'BLOCKED');
+  },
+
+  async 'virtual-is-refused'(page, h) {
+    await page.goto(`${BASE}/bank-a/apply`, { waitUntil: 'networkidle0' });
+    expect(!(await h.exists('body', 'irtual')), 'the UI should not mention virtual cards');
+    const code = await page.evaluate(async () => {
+      const r = await fetch('/v1/card-requests', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Tenant-Id': 'bank-a', 'Idempotency-Key': 'e2e-virtual' },
+        body: JSON.stringify({ cardType: 'VIRTUAL', productCode: 'VIRTUAL_STANDARD', customerRef: 'c', accountRef: 'a', spendLimitMinor: 100 }),
+      });
+      return `${r.status} ${(await r.json()).code}`;
+    });
+    expect(code === '400 UNSUPPORTED_CARD_TYPE', `expected a refusal, got ${code}`);
   },
 
   async 'bank-b'(page, h) {
-    await page.goto(`${BASE}/bank-a/new`, { waitUntil: 'networkidle0' });
+    await page.goto(`${BASE}/bank-a/apply`, { waitUntil: 'networkidle0' });
     await page.select('[data-tour=bank] select', 'bank-b');
-    await h.waitFor(() => location.pathname === '/bank-b/new');
-    await page.click('button[type=submit]');
-    await h.waitFor(() => location.pathname.startsWith('/bank-b/requests/'), null, 10000);
-    await h.waitText('.hero-title', /card is active/);
+    await h.waitFor(() => location.pathname === '/bank-b/apply');
+    const id = await apply(page, h, { tenant: 'bank-b' });
+    expect(page.url().includes('/bank-b/'), 'the request belongs to bank B');
+    await page.goto(`${BASE}/bank-a/requests/${id}`, { waitUntil: 'networkidle0' });
+    await h.waitText('.callout-danger', /no longer exists/);
+  },
+
+  async 'production-board'(page, h) {
+    const id = await apply(page, h);
+    await view(page, h, 'Operator');
+    await page.goto(`${BASE}/bank-a/ops/production`, { waitUntil: 'networkidle0' });
+    await h.waitText('.table', new RegExp(id.slice(0, 8)), 20000);
+    await event(page, 'BUREAU_ACCEPTED');
+    await h.waitText('.table', /accepted, being made/);
   },
 
   async 'simulator-state'(page, h) {
     await page.goto(`${BASE}/bank-a/demo`, { waitUntil: 'networkidle0' });
     await h.waitText('[data-tour=sim-active]', /no scenarios are on/);
-    await h.clickText('.scenario', 'Processor offline');
-    await h.waitText('[data-tour=sim-active]', /Processor offline.*every call/);
-    await page.reload({ waitUntil: 'networkidle0' });
-    await h.waitText('[data-tour=sim-active]', /Processor offline/);
+    await h.clickText('.scenario', 'Core banking offline');
+    await h.waitText('[data-tour=sim-active]', /Core banking offline.*every call/);
     await page.goto(`${BASE}/bank-a`, { waitUntil: 'networkidle0' });
-    await h.waitText('.sim-banner', /Processor offline/);
+    await h.waitText('.sim-banner', /Core banking offline/);
     await page.goto(`${BASE}/bank-a/demo`, { waitUntil: 'networkidle0' });
     await h.clickText('.active-rules button', 'Switch off');
     await h.waitText('[data-tour=sim-active]', /no scenarios are on/);
-
-    // A "fails twice" rule disappears by itself once used up.
-    await h.clickText('.scenario', 'Fails twice');
-    await h.waitText('[data-tour=sim-active]', /2 more call/);
-    await issue(page, h);
-    await h.waitText('.hero-title', /card is active/, 30000);
-    // Counters are polled every 4 s, so allow a moment for the banner to clear.
-    await h.waitFor(() => !document.querySelector('.sim-banner'), null, 12000).catch(() => {
-      throw new Check('banner should clear once the rule is used up');
-    });
   },
 
   async reconciliation(page, h) {
@@ -234,17 +492,16 @@ const scenarios = {
 /** The guided tours run in a context without the "seen" flags. */
 async function tours(page, h) {
   await page.goto(`${BASE}/`, { waitUntil: 'networkidle0' });
-  for (let i = 0; i < 12; i++) {
+  for (let i = 0; i < 9; i++) {
     await page.waitForSelector('.tour-pop h3', { timeout: 8000 });
     await sleep(450);
-    expect((await h.text('.tour-step')).includes(`${i + 1} of 12`), `main tour should be on step ${i + 1}`);
+    expect((await h.text('.tour-step')).includes(`${i + 1} of 9`), `main tour should be on step ${i + 1}`);
     await page.click('.tour-actions .btn-primary');
     await sleep(150);
   }
   await sleep(400);
   expect(!(await page.$('.tour')), 'main tour should close after the last step');
-  await issue(page, h, { scenario: 'review' });
-  // The request tour starts shortly after the page loads.
+  await apply(page, h, { auto: false });
   await page.waitForSelector('.tour', { timeout: 8000 }).catch(() => {
     throw new Check('the request tour should start on the first request page');
   });
@@ -256,7 +513,7 @@ async function tours(page, h) {
     await page.click('.tour-actions .btn-primary');
     await sleep(200);
   }
-  expect(steps === 5, `request tour should have 5 steps with a review pending, had ${steps}`);
+  expect(steps === 6, `request tour should have 6 steps with a decision pending, had ${steps}`);
 }
 
 async function main() {

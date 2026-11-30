@@ -1,13 +1,18 @@
 import type {
-  CreateCardBody,
+  CardState,
   CreateCardReply,
+  CreatePhysicalBody,
+  DecisionMode,
+  Decision,
+  ListItem,
+  NextEvent,
+  ProblemReason,
+  ProductionOrder,
   Progress,
   ReconResult,
   ReconStartReply,
-  ReissueBody,
-  ReissueReply,
-  ReviewAction,
   ScheduleTriggerReply,
+  StartReply,
   Tenant,
 } from './types';
 
@@ -109,18 +114,40 @@ export const CARD_NUMBER_IN_TEXT = /\d(?:[\s._-]?\d){12,}/;
 /** A reference (customerRef, accountRef, reviewer) the API will accept. */
 export const isSafeRef = (v: string) => REF_PATTERN.test(v) && !CARD_NUMBER_IN_REF.test(v);
 
+/** Card requests (every physical journey) and recovery cases have the same calls under different paths. */
+export type RequestKind = 'card' | 'case';
+const base = (kind: RequestKind) => (kind === 'case' ? '/v1/cases' : '/v1/card-requests');
+
 export const api = {
-  createCard: (tenant: Tenant, key: string, body: CreateCardBody) =>
+  createCard: (tenant: Tenant, key: string, body: CreatePhysicalBody) =>
     call<CreateCardReply | Progress>('POST', '/v1/card-requests', { tenant, idempotencyKey: key, body }),
+
+  getProgress: (tenant: Tenant, kind: RequestKind, id: string, signal?: AbortSignal) =>
+    call<Progress>('GET', `${base(kind)}/${encodeURIComponent(id)}`, { tenant, signal }),
 
   getCardRequest: (tenant: Tenant, id: string, signal?: AbortSignal) =>
     call<Progress>('GET', `/v1/card-requests/${encodeURIComponent(id)}`, { tenant, signal }),
 
-  decide: (tenant: Tenant, id: string, key: string, action: ReviewAction, reviewer: string) =>
-    call<{ kind: string; action: ReviewAction }>('POST', `/v1/card-requests/${encodeURIComponent(id)}/approvals`, {
+  /** Requests and cases from Temporal visibility (eventually consistent: a new one can take a second). */
+  listRequests: (tenant: Tenant, filter: { journey?: string; pendingActor?: string; customerRef?: string; open?: boolean } = {}) => {
+    const q = new URLSearchParams();
+    Object.entries(filter).forEach(([k, v]) => v !== undefined && v !== '' && q.set(k, String(v)));
+    return call<{ items: ListItem[]; retentionHours: number }>('GET', `/v1/card-requests${q.toString() ? `?${q.toString()}` : ''}`, { tenant });
+  },
+
+  decide: (tenant: Tenant, kind: RequestKind, id: string, key: string, decision: Decision) =>
+    call<{ kind: string; action: string }>('POST', `${base(kind)}/${encodeURIComponent(id)}/approvals`, {
       tenant,
       idempotencyKey: key,
-      body: { action, reviewer },
+      body: decision,
+    }),
+
+  /** The code goes to the API and the OTP service only; the workflow receives just the result (A18). */
+  otp: (tenant: Tenant, kind: RequestKind, id: string, key: string, code: string) =>
+    call<{ verified: boolean; attemptsLeft: number; locked: boolean }>('POST', `${base(kind)}/${encodeURIComponent(id)}/otp`, {
+      tenant,
+      idempotencyKey: key,
+      body: { code },
     }),
 
   cancel: (tenant: Tenant, id: string, key: string, reason?: string) =>
@@ -130,15 +157,34 @@ export const api = {
       body: reason ? { reason } : undefined,
     }),
 
-  reissue: (tenant: Tenant, cardId: string, key: string, body: ReissueBody) =>
-    call<ReissueReply | Progress>('POST', `/v1/cards/${encodeURIComponent(cardId)}/reissue`, {
+  getCard: (tenant: Tenant, cardId: string, signal?: AbortSignal) =>
+    call<CardState>('GET', `/v1/cards/${encodeURIComponent(cardId)}`, { tenant, signal }),
+
+  customerCards: (tenant: Tenant, customerRef: string) =>
+    call<{ cards: CardState[] }>('GET', `/v1/cards?customerRef=${encodeURIComponent(customerRef)}`, { tenant }),
+
+  replace: (tenant: Tenant, cardId: string, key: string, body: Record<string, unknown>) =>
+    call<StartReply | Progress>('POST', `/v1/cards/${encodeURIComponent(cardId)}/replacement`, { tenant, idempotencyKey: key, body }),
+
+  reissue: (tenant: Tenant, cardId: string, key: string, body: Record<string, unknown>) =>
+    call<StartReply | Progress>('POST', `/v1/cards/${encodeURIComponent(cardId)}/reissue`, { tenant, idempotencyKey: key, body }),
+
+  reportProblem: (tenant: Tenant, cardId: string, key: string, reason: ProblemReason, decisionMode: DecisionMode, demoPaceSeconds: number) =>
+    call<StartReply | Progress>('POST', `/v1/cards/${encodeURIComponent(cardId)}/problems`, {
       tenant,
       idempotencyKey: key,
-      body,
+      body: { reason, channel: 'APP', decisionMode, demoPaceSeconds },
     }),
 
-  getReissue: (tenant: Tenant, id: string, signal?: AbortSignal) =>
-    call<Progress>('GET', `/v1/reissues/${encodeURIComponent(id)}`, { tenant, signal }),
+  renewalCheck: (tenant: Tenant, key: string, decisionMode: DecisionMode, demoPaceSeconds: number) =>
+    call<{ runId: string; status: string; scheduleId: string }>('POST', '/v1/renewals/check', {
+      tenant,
+      idempotencyKey: key,
+      body: { decisionMode, demoPaceSeconds },
+    }),
+
+  getRenewalRun: (tenant: Tenant, runId: string, signal?: AbortSignal) =>
+    call<Progress>('GET', `/v1/renewals/${encodeURIComponent(runId)}`, { tenant, signal }),
 
   startRecon: (tenant: Tenant, key: string, pageSize?: number) =>
     call<ReconStartReply>('POST', '/v1/reconciliations', {
@@ -155,4 +201,23 @@ export const api = {
 
   /** Mock admin (development only). Bodies are free-form JSON. */
   mockAdmin: (method: string, path: string, body?: unknown) => call<unknown>(method, `/mock-admin${path}`, { body }),
+
+  /** Demo panel: partner events possible now for a request, and sending one (UI -> mock -> webhook -> API -> signal). */
+  nextEvents: (tenant: Tenant, requestId: string) =>
+    call<{ events: NextEvent[] }>('GET', `/mock-admin/events/${tenant}/${encodeURIComponent(requestId)}/next`),
+  sendEvent: (tenant: Tenant, requestId: string, type: string) =>
+    call<{ eventId: string }>('POST', `/mock-admin/events/${tenant}/${encodeURIComponent(requestId)}`, { body: { type } }),
+  production: (tenant: Tenant) =>
+    call<{ orders: ProductionOrder[]; totals: { ordered: number; produced: number; spoiled: number } }>(
+      'GET',
+      `/mock-admin/production/${tenant}`,
+    ),
+  cardDemo: (tenant: Tenant, cardId: string, action: 'atm-capture' | 'first-use' | 'expire-soon') =>
+    call<Record<string, unknown>>('POST', `/mock-admin/cards/${tenant}/${encodeURIComponent(cardId)}/${action}`, {
+      body: action === 'expire-soon' ? { inSeconds: 240 } : undefined,
+    }),
+  autoEvents: (tenant: Tenant) => call<{ autoEvents: boolean; delayMs: number }>('GET', `/mock-admin/partners/${tenant}`),
+  setAutoEvents: (tenant: Tenant, autoEvents: boolean) =>
+    call<unknown>('PUT', `/mock-admin/partners/${tenant}`, { body: { autoEvents, delayMs: 1500 } }),
+  demoOtp: () => call<{ code: string }>('GET', '/mock-admin/otp'),
 };

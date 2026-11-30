@@ -3,7 +3,7 @@ import { api } from '../api/client';
 import type { Tenant } from '../api/types';
 
 /**
- * The mock admin can set failure rules and callback modes but can't read them back,
+ * The mock admin can set failure rules but can't read them back,
  * so the UI remembers what it switched on. Rules that affect a fixed number of calls
  * are pruned once the mock's call counters show they've been used up.
  */
@@ -22,13 +22,12 @@ export interface ActiveRule {
 
 export interface SimTenantState {
   rules: Record<string, ActiveRule>;
-  callbacks: { mode: string; delayMs?: number };
 }
 
 type SimState = Partial<Record<Tenant, SimTenantState>>;
 
 const KEY = 'card-console.sim.v1';
-const EMPTY: SimTenantState = { rules: {}, callbacks: { mode: 'NORMAL' } };
+const EMPTY: SimTenantState = { rules: {} };
 
 function load(): SimState {
   try {
@@ -91,11 +90,6 @@ export const sim = {
     forget(tenant, ruleKey(mock, op));
   },
 
-  async setCallbacks(tenant: Tenant, mode: string, delayMs?: number) {
-    await api.mockAdmin('PUT', `/callbacks/${tenant}`, delayMs ? { mode, delayMs } : { mode });
-    commit({ ...state, [tenant]: { ...get(tenant), callbacks: delayMs ? { mode, delayMs } : { mode } } });
-  },
-
   /** The mock reset is global: it clears every tenant. */
   async resetAll() {
     await api.mockAdmin('POST', '/reset');
@@ -136,7 +130,7 @@ export function useSim(tenant: Tenant): SimTenantState {
   return useSyncExternalStore(subscribe, () => get(tenant));
 }
 
-export const isSimActive = (s: SimTenantState) => Object.keys(s.rules).length > 0 || s.callbacks.mode !== 'NORMAL';
+export const isSimActive = (s: SimTenantState) => Object.keys(s.rules).length > 0;
 
 /** While finite rules are on, poll the counters so used-up rules disappear. */
 export function useSimPruning(tenant: Tenant, s: SimTenantState, onCounters?: (c: Counters) => void) {
@@ -162,17 +156,4 @@ export function useSimPruning(tenant: Tenant, s: SimTenantState, onCounters?: (c
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tenant, finite]);
-}
-
-export function describeCallbacks(c: SimTenantState['callbacks']): string {
-  switch (c.mode) {
-    case 'DELAY':
-      return `Confirmations arrive late (${Math.round((c.delayMs ?? 0) / 1000)} s)`;
-    case 'DUPLICATE':
-      return 'Confirmations are sent twice';
-    case 'NEVER':
-      return 'Confirmations are never sent';
-    default:
-      return 'Confirmations normal';
-  }
 }

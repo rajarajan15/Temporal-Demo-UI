@@ -1062,3 +1062,50 @@ kbd {
 .callback .btn[aria-pressed='true'] {
   cursor: default;
 }
+
+/* ---------- physical cards (Milestone 4) ---------- */
+.stage-bar { display: flex; gap: 4px; list-style: none; margin: 0 0 16px; padding: 0; overflow-x: auto; }
+.stage { flex: 1 1 0; min-width: 92px; display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--surface); border: 1px solid var(--border); color: var(--text-3); font-size: 13px; }
+.stage-dot { flex: none; width: 18px; height: 18px; border-radius: 50%; border: 2px solid var(--border-strong); display: grid; place-items: center; font-size: 11px; }
+.stage-done { color: var(--success); border-color: var(--success); background: var(--success-soft); }
+.stage-done .stage-dot { border-color: var(--success); }
+.stage-current { color: var(--text); border-color: var(--accent); background: var(--accent-soft); font-weight: 600; }
+.stage-current .stage-dot { border-color: var(--accent); background: var(--accent); }
+.stage-failed { color: var(--danger); border-color: var(--danger); background: var(--danger-soft); }
+.stage-failed .stage-dot { border-color: var(--danger); }
+.stage-skipped { opacity: 0.5; }
+.tl-spec { flex: none; min-width: 26px; padding: 1px 5px; border-radius: 4px; background: var(--surface-2); color: var(--text-2); font: 11px var(--mono); text-align: center; }
+.tl-rule { color: var(--text-3); font-size: 12.5px; }
+.tl-stage { grid-column: 1 / -1; margin: 10px 0 6px; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-3); }
+.tl-item:has(> .tl-stage)::before { top: 62px; }
+.segmented button.selected { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.tl-current > .tl-content { background: var(--accent-soft); border-radius: var(--radius-sm); padding: 6px 8px; margin: -6px -8px; }
+.tl-child { margin-left: 18px; }
+.tl-state-skipped { opacity: 0.6; }
+.event-buttons { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.demo-panel { border-style: dashed; }
+.review-hint { margin: 0 0 8px; }
+.review .field { max-width: 420px; }
+.check-row { display: flex; align-items: center; gap: 8px; margin: 8px 0; cursor: pointer; }
+.check-row input { width: 16px; height: 16px; flex: none; }
+.otp-row { display: flex; align-items: flex-end; gap: 10px; flex-wrap: wrap; }
+.otp-row .btn { margin-bottom: 22px; }
+.otp-row input { letter-spacing: 0.2em; max-width: 160px; }
+.wizard-steps { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; padding: 0; margin: 0 0 16px; }
+.wizard-steps button { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); color: var(--text-2); font: inherit; font-size: 13px; cursor: pointer; }
+.wizard-steps button:disabled { cursor: default; opacity: 0.6; }
+.wizard-steps .is-current button { border-color: var(--accent); color: var(--text); font-weight: 600; background: var(--accent-soft); }
+.wizard-steps .is-done button { color: var(--success); }
+.wizard-nav { margin-top: 4px; }
+.problem-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px; }
+.problem { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 10px 12px; text-align: left; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); font: inherit; cursor: pointer; }
+.problem:hover:not(:disabled) { border-color: var(--accent); }
+.change-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 8px; }
+.view-switch { flex: none; }
+.topbar-right .input-sm { width: 84px; }
+.topbar-inner { flex-wrap: wrap; row-gap: 6px; }
+.view-operator .topbar { border-bottom-color: var(--warning); }
+/* The operator has more sections and an "Acting as" field, so its navigation gets a row of its own. */
+.view-operator .topbar-inner { height: auto; padding-top: 8px; padding-bottom: 8px; }
+.view-operator .nav { order: 3; flex-basis: 100%; overflow: visible; }
+.view-operator .topbar-right { margin-left: auto; }
