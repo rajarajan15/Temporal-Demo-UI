@@ -1,41 +1,46 @@
 import { Link } from 'react-router-dom';
 import { describeItem, needsDecision } from '../lib/describe';
-import { formatDateTime, formatMinor, timeAgo } from '../lib/format';
+import { formatDateTime, formatMinor, shortId, timeAgo } from '../lib/format';
+import { REQUEST_STATUS_LABELS, statusTone } from '../lib/labels';
+import { JOURNEY_LABELS } from '../lib/steps';
 import type { TrackedItem } from '../lib/store';
-import { StatusBadge } from './ui';
+import { useView } from '../lib/view';
+import { Badge, StatusBadge } from './ui';
 
-export const itemHref = (i: TrackedItem) =>
-  `/${i.tenant}/${i.kind === 'reissue' ? 'reissues' : 'requests'}/${encodeURIComponent(i.id)}`;
+export const itemHref = (i: TrackedItem) => `/${i.tenant}/${i.kind === 'case' ? 'cases' : 'requests'}/${encodeURIComponent(i.id)}`;
 
 export function itemTitle(i: TrackedItem): string {
-  const product = i.input?.productCode === 'VIRTUAL_PREMIUM' ? 'Premium' : i.input?.productCode === 'VIRTUAL_STANDARD' ? 'Standard' : 'Virtual';
-  if (i.kind === 'reissue') return `Reissue (${(i.reissueReason ?? '').toLowerCase()}) · ${i.input?.customerRef ?? 'card'}`;
-  return `${product} card · ${i.input?.customerRef ?? i.id.slice(0, 8)}`;
+  const journey = JOURNEY_LABELS[i.journey ?? (i.kind === 'case' ? 'RECOVERY' : 'ISSUE')];
+  const reason = i.reason ? ` (${i.reason.replace(/_/g, ' ').toLowerCase()})` : '';
+  const who = i.input ? `${i.input.fundingType === 'CREDIT' ? 'credit' : 'debit'} · ${i.input.customerRef}` : shortId(i.id);
+  return `${journey}${reason} · ${who}`;
 }
 
 /** A readable row: what it is, what's happening, and the one action that matters. */
 export function RequestItem({ item: i, onForget }: { item: TrackedItem; onForget?: () => void }) {
-  const decide = needsDecision(i) && !i.finished;
+  const { view } = useView();
+  const act = needsDecision(i, view);
   return (
-    <li className={`req-item${decide ? ' req-attention' : ''}`}>
+    <li className={`req-item${act ? ' req-attention' : ''}`}>
       <Link to={itemHref(i)} className="req-main">
-        <div className="req-title">
-          {itemTitle(i)}
-          {i.reissueId && <span className="req-tag">replacement</span>}
-        </div>
+        <div className="req-title">{itemTitle(i)}</div>
         <div className="req-sub">
           {describeItem(i)}
-          {i.input && <span className="muted"> · limit {formatMinor(i.input.spendLimitMinor)}</span>}
+          {i.input?.requestedLimitMinor && <span className="muted"> · asked for {formatMinor(i.input.requestedLimitMinor)}</span>}
         </div>
       </Link>
       <div className="req-side">
-        <StatusBadge status={i.lastStatus} finished={i.finished} gone={i.gone} />
+        {i.finished && i.requestStatus && i.requestStatus !== 'COMPLETED' ? (
+          <Badge tone={statusTone(i.requestStatus)}>{REQUEST_STATUS_LABELS[i.requestStatus]}</Badge>
+        ) : (
+          <StatusBadge status={i.lastStatus} finished={i.finished} gone={i.gone} />
+        )}
         <span className="muted small" title={formatDateTime(i.createdAt)}>
           {timeAgo(i.createdAt)}
         </span>
-        {decide || (needsDecision(i) && i.finished) ? (
+        {act ? (
           <Link to={itemHref(i)} className="btn btn-primary btn-sm">
-            {decide ? 'Decide' : 'Open'}
+            {view === 'operator' ? 'Decide' : 'Open'}
           </Link>
         ) : onForget ? (
           <button type="button" className="btn btn-ghost btn-xs req-forget" onClick={onForget} title="Remove from this list">

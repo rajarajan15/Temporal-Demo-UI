@@ -3,8 +3,8 @@ import type { Tenant } from '../api/types';
 const BASE = (import.meta.env.VITE_TEMPORAL_UI_URL as string | undefined) ?? 'http://localhost:8233';
 const NAMESPACE = (import.meta.env.VITE_TEMPORAL_NAMESPACE as string | undefined) ?? 'default';
 
-/** Workflow ID prefixes, from the backend controllers (CardRequestController, ReissueController, ReconciliationController). */
-const PREFIX = { card: 'card', reissue: 'reissue', recon: 'reconcile' } as const;
+/** Workflow ID prefixes, from the backend (WorkflowTypes.java): every physical journey runs under card-. */
+const PREFIX = { card: 'card', case: 'case', recon: 'reconcile', sweep: 'renewal-sweep' } as const;
 
 export type WorkflowKind = keyof typeof PREFIX;
 
@@ -18,11 +18,6 @@ export function workflowUrl(kind: WorkflowKind, tenant: Tenant, id: string): str
 
 function searchUrl(query: string): string {
   return `${BASE}/namespaces/${NAMESPACE}/workflows?query=${encodeURIComponent(query)}`;
-}
-
-/** The parked-request search the backend doc recommends until Milestone 7 adds an operator queue. */
-export function parkedSearchUrl(tenant: Tenant): string {
-  return searchUrl(`CardStatus = "UNDER_REVIEW" AND ExecutionStatus = "Running" AND WorkflowId STARTS_WITH "card-${tenant}-"`);
 }
 
 /**

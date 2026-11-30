@@ -1,28 +1,11 @@
 import type { Progress } from '../api/types';
 import type { Tone } from './labels';
-import { stepLabel, UNDO_STEPS } from './labels';
+import { REQUEST_STATUS_LABELS, REVIEW_KIND, reasonLabel, stepLabel, STATUS_LABELS, UNDO_STEPS } from './labels';
+import { JOURNEY_LABELS, WAITING_ON } from './steps';
 import type { TrackedItem } from './store';
+import type { View } from './view';
 
-/** Plain-language reasons, written for operators rather than engineers. */
-const PLAIN_REASON: Record<string, string> = {
-  INVALID_REQUEST: 'Some of the request details were invalid.',
-  INVALID_PRODUCT: 'The product isn\'t one this bank offers.',
-  LIMIT_EXCEEDS_POLICY: 'The spend limit is outside what policy allows (0.01 to 10,000.00).',
-  KYC_REJECTED: 'The customer failed the identity check.',
-  KYC_NEEDS_REVIEW: 'The identity check couldn\'t decide.',
-  CONFIRMATION_TIMEOUT: 'The processor didn\'t confirm the card in time.',
-  RETRIES_EXHAUSTED: 'A step kept failing.',
-  REJECTED_BY_REVIEWER: 'An operator rejected it.',
-  CANCELLED_BY_REQUEST: 'It was cancelled on request.',
-  CANCELLED_BY_OPERATOR: 'An operator cancelled it after a step kept failing.',
-  COMPENSATION_FAILED: 'Undoing the completed steps failed. Someone needs to clean up manually.',
-  REPLACEMENT_FAILED: 'The replacement card couldn\'t be started.',
-  CARD_NOT_FOUND: 'The card to replace doesn\'t exist.',
-  ACTIVATION_DECLINED: 'The processor declined to activate the card.',
-};
-
-export const plainReason = (code: string | null | undefined) =>
-  code ? (PLAIN_REASON[code] ?? `The processor refused it (${code}).`) : '';
+export const plainReason = (code: string | null | undefined) => (code ? reasonLabel(code) : '');
 
 export interface Description {
   tone: Tone;
@@ -31,69 +14,86 @@ export interface Description {
   text: string;
 }
 
-export function describeProgress(p: Progress, kind: 'card' | 'reissue' = 'card'): Description {
-  const noun = kind === 'reissue' ? 'Replacement' : 'Card';
+/** Who must act now, from the pending decision: the customer, an operator (OTP entry is the customer's). */
+export function pendingSide(p: Progress): 'CUSTOMER' | 'OPERATOR' | null {
+  if (p.finished || !p.pendingReview) return null;
+  const who = REVIEW_KIND[p.pendingReview.kind]?.who ?? p.pendingReview.actor;
+  return who === 'OPERATOR' ? 'OPERATOR' : 'CUSTOMER';
+}
+
+export function describeProgress(p: Progress, view: View = 'operator'): Description {
+  const journey = p.journey ? JOURNEY_LABELS[p.journey] : 'Request';
   if (!p.finished && p.pendingReview) {
-    const text: Record<string, string> = {
-      KYC_REVIEW: 'The identity check couldn\'t decide about this customer. Approve to continue issuing the card, or reject it.',
-      CONFIRMATION_TIMEOUT:
-        'The processor didn\'t confirm the new card in time. Approve to carry on, or reject. If the confirmation arrives late, this clears by itself.',
-      RETRIES_EXHAUSTED: `"${stepLabel(p.pendingReview.step ?? '')}" kept failing. Retry it, or cancel the request and undo what was done.`,
+    const kind = REVIEW_KIND[p.pendingReview.kind];
+    const side = pendingSide(p);
+    const mine = (side === 'OPERATOR') === (view === 'operator');
+    return {
+      tone: 'warning',
+      icon: '!',
+      title: mine ? kind?.title ?? 'Waiting for a decision' : side === 'OPERATOR' ? 'Waiting for the bank' : 'Waiting for the customer',
+      text: mine
+        ? kind?.help ?? ''
+        : side === 'OPERATOR'
+          ? `${kind?.title ?? 'A decision'}: an operator is looking at it. Switch to the Operator view to decide.`
+          : `${kind?.title ?? 'A customer action'}: switch to the Customer view to act as the customer.`,
     };
-    return { tone: 'warning', icon: '!', title: 'Waiting for your decision', text: text[p.pendingReview.kind] ?? '' };
   }
   if (!p.finished) {
-    const main = p.steps.filter((s) => !UNDO_STEPS.has(s.name));
-    const undoing = p.steps.some((s) => UNDO_STEPS.has(s.name) && s.state !== 'PENDING');
+    const undoing = p.steps.some((s) => (UNDO_STEPS.has(s.name) || s.stage === 'UNDO') && s.state !== 'PENDING');
     if (undoing) return { tone: 'warning', icon: '↺', title: 'Undoing completed steps…', text: 'The request is being rolled back.' };
-    const current = main.find((s) => ['RUNNING', 'WAITING', 'PARKED'].includes(s.state)) ?? main.find((s) => s.state === 'PENDING');
-    const pos = current ? main.indexOf(current) + 1 : main.length;
-    const waiting = current?.state === 'WAITING';
+    const current = p.steps.find((s) => ['RUNNING', 'WAITING', 'PARKED'].includes(s.state) && !s.parentSpecId?.length)
+      ?? p.steps.find((s) => ['RUNNING', 'WAITING', 'PARKED'].includes(s.state));
+    const who = current?.waitingOn ? WAITING_ON[current.waitingOn] : null;
     return {
       tone: 'info',
       icon: '',
-      title: kind === 'reissue' ? 'Replacing the card…' : 'Issuing the card…',
+      title: `${journey} in progress`,
       text: current
-        ? `Step ${pos} of ${main.length}: ${waiting ? 'waiting for the processor to confirm' : stepLabel(current.name).toLowerCase()}. This usually takes about a second.`
+        ? `${current.specId ? `Step ${current.specId}: ` : ''}${stepLabel(current.name, current.specId)}${who ? `. ${who}.` : '.'}`
         : 'Starting up…',
     };
   }
-  switch (p.status) {
-    case 'ACTIVE':
+  const reason = plainReason(p.reasonCode);
+  switch (p.requestStatus ?? (p.status === 'ACTIVE' ? 'COMPLETED' : p.status)) {
+    case 'COMPLETED':
       return {
-        tone: 'success',
+        tone: p.status === 'ACTIVE' || p.journey === 'RECOVERY' || p.journey === 'RENEWAL_SWEEP' ? 'success' : 'neutral',
         icon: '✓',
-        title: `${noun} is active`,
-        text:
-          kind === 'reissue'
-            ? 'The replacement card is live and linked to the old one.'
-            : p.steps.some((s) => s.name === 'sendNotification' && s.state === 'FAILED')
-              ? 'The card is ready to use. The customer notification failed, but that doesn\'t affect the card.'
-              : 'The card is ready to use.',
+        title: p.journey === 'RECOVERY' ? 'Case closed' : p.journey === 'RENEWAL_SWEEP' ? 'Renewal check finished'
+          : p.status === 'ACTIVE' ? 'Card is active' : `${journey} finished`,
+        text: reason || (p.card ? `Card status: ${STATUS_LABELS[p.status] ?? p.status}.` : ''),
       };
     case 'REJECTED':
-      return { tone: 'danger', icon: '✕', title: 'Request rejected', text: withUndo(plainReason(p.reasonCode), p) };
+      return { tone: 'danger', icon: '✕', title: 'Request rejected', text: withUndo(reason, p) };
+    case 'EXPIRED':
+      return { tone: 'neutral', icon: '⏱', title: 'Request expired', text: withUndo(reason, p) };
     case 'CANCELLED':
-      return { tone: 'neutral', icon: '–', title: 'Request cancelled', text: withUndo(plainReason(p.reasonCode), p) };
+      return { tone: 'neutral', icon: '–', title: 'Request ended', text: withUndo(reason, p) };
+    case 'IN_REVIEW':
     case 'UNDER_REVIEW':
-      return { tone: 'danger', icon: '!', title: 'Needs manual cleanup', text: plainReason(p.reasonCode) };
+      return { tone: 'danger', icon: '!', title: 'Needs manual clean-up', text: reason };
     default:
-      return { tone: 'neutral', icon: '', title: p.status, text: plainReason(p.reasonCode) };
+      return { tone: 'neutral', icon: '', title: REQUEST_STATUS_LABELS[p.requestStatus ?? 'COMPLETED'] ?? p.status, text: reason };
   }
 }
 
 function withUndo(text: string, p: Progress) {
-  return p.steps.some((s) => UNDO_STEPS.has(s.name)) ? `${text} Everything that was already done has been undone.` : text;
+  return p.steps.some((s) => (UNDO_STEPS.has(s.name) || s.stage === 'UNDO') && s.state === 'COMPENSATED')
+    ? `${text} Everything already done has been undone.`
+    : text;
 }
 
 /** One-line summary for list rows. */
 export function describeItem(i: TrackedItem): string {
-  if (i.gone) return 'Expired: removed by the backend after 24 hours';
-  if (i.parked && !i.finished) return `Waiting for your decision. ${plainReason(i.reasonCode)}`;
+  if (i.gone) return 'Removed by the backend after 24 hours (Temporal retention)';
+  if (i.parked && !i.finished) return i.pendingActor === 'CUSTOMER' ? 'Waiting for the customer' : 'Waiting for an operator';
   if (!i.finished) return 'In progress…';
-  if (i.lastStatus === 'ACTIVE') return i.kind === 'reissue' ? 'Replacement card is active' : 'Card is active';
-  return plainReason(i.reasonCode) || '';
+  if (i.lastStatus === 'ACTIVE' && i.journey !== 'RECOVERY') return 'Card is active';
+  return plainReason(i.reasonCode) || (i.requestStatus ? REQUEST_STATUS_LABELS[i.requestStatus] : 'Finished');
 }
 
-export const needsDecision = (i: TrackedItem) =>
-  !i.gone && ((i.parked && !i.finished) || (i.finished && i.lastStatus === 'UNDER_REVIEW'));
+/** Needs someone in this view: an operator decision, or a customer action. */
+export const needsDecision = (i: TrackedItem, view: View = 'operator') =>
+  !i.gone &&
+  ((i.parked && !i.finished && (view === 'operator' ? i.pendingActor === 'OPERATOR' : i.pendingActor !== 'OPERATOR')) ||
+    (view === 'operator' && i.finished && i.lastStatus === 'UNDER_REVIEW'));

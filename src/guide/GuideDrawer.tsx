@@ -16,53 +16,44 @@ interface Topic {
 const TOPICS: Topic[] = [
   {
     id: 'issue',
-    title: 'Issue a card',
-    section: 'new',
+    title: 'Get a card from start to finish',
+    section: 'apply',
     body: (t, close) => (
       <>
         <ol>
           <li>
-            Press <strong>New card</strong> in the top bar.
+            In the <strong>Customer</strong> view press <strong>Apply</strong>. Values are filled in; tick the fees and the consent.
           </li>
           <li>
-            Choose <strong>what should happen</strong>. <em>Approved</em> gives a normal active card.
+            Switch to <strong>Operator</strong> and approve each check (or choose Automatic before submitting).
           </li>
-          <li>Keep the prefilled details or change them, then press <strong>Issue card</strong>.</li>
-          <li>You land on the request page, which updates live until the card is active.</li>
+          <li>
+            On the request page, press what the bureau and courier do next in <strong>Demo controls</strong>.
+          </li>
+          <li>
+            Back in <strong>Customer</strong>: activate, enter the code shown on screen, set a PIN and choose controls.
+          </li>
         </ol>
-        <p className="muted">
-          Pressing Issue twice is safe: each form has its own request ID, so a retry never creates a second card.
-        </p>
-        <TryIt to={`/${t}/new?scenario=approved`} onClick={close}>
-          Issue a card
+        <TryIt to={`/${t}/apply?scenario=approved`} onClick={close}>
+          Apply for a card
         </TryIt>
       </>
     ),
   },
   {
     id: 'review',
-    title: 'Handle a request that needs a decision',
-    section: 'requests',
+    title: 'Decide on requests',
+    section: 'ops',
     body: (t, close) => (
       <>
-        <p>A request pauses for an operator when:</p>
-        <ul>
-          <li>
-            <strong>Identity review:</strong> the KYC check couldn't decide. Approve or reject.
-          </li>
-          <li>
-            <strong>Confirmation timeout:</strong> the processor didn't confirm within 10 seconds. Approve or reject. A late
-            confirmation clears this by itself.
-          </li>
-          <li>
-            <strong>Retries exhausted:</strong> a step kept failing for about 30 seconds. Retry it, or cancel and undo.
-          </li>
-        </ul>
         <p>
-          Waiting requests show on <strong>Home</strong> and under <strong>Requests → Needs decision</strong>. Open one and
-          use the yellow panel at the top.
+          The <strong>Queue</strong> lists everything waiting for an operator. Each decision shows the check's result and only the choices that
+          make sense. A rejection needs a reason, which the customer sees.
         </p>
-        <TryIt to={`/${t}/new?scenario=review`} onClick={close}>
+        <p>
+          If a branch or phone request was raised by you, someone else must approve it: change <strong>Acting as</strong> in the top bar.
+        </p>
+        <TryIt to={`/${t}/apply?scenario=review`} onClick={close}>
           Create a request that needs review
         </TryIt>
       </>
@@ -74,28 +65,39 @@ const TOPICS: Topic[] = [
     section: 'requests',
     body: () => (
       <>
-        <p>
-          Open the request and press <strong>Cancel request</strong> in the side panel. It's available until the card is
-          active. Steps that already completed are undone automatically.
-        </p>
-        <p className="muted">Once a card is active it can't be cancelled. Reissue it instead.</p>
+        <p>A request can be cancelled until its order goes to the card bureau. Steps already done are undone in reverse.</p>
+        <p className="muted">After that, close or block the card from its card page instead.</p>
       </>
     ),
   },
   {
-    id: 'reissue',
-    title: 'Reissue a lost or stolen card',
-    section: 'reissues',
+    id: 'problem',
+    title: 'Lost, stolen, damaged and other problems',
+    section: 'cards',
     body: () => (
       <>
         <ol>
-          <li>Open a request whose card is <strong>Active</strong>.</li>
-          <li>
-            Press <strong>Reissue card</strong>, choose a reason and confirm the details.
-          </li>
-          <li>For lost or stolen cards, the old card is blocked first. Then a replacement is issued and linked.</li>
+          <li>Open the card from Home or its request, and press what happened.</li>
+          <li>Lost, stolen or misused cards are blocked for good at once. A misplaced card is only locked.</li>
+          <li>The case then offers a replacement or a new card. Your consent is asked first.</li>
         </ol>
-        <p className="muted">The replacement is a normal card request, so it can also pause for review.</p>
+        <p className="muted">A permanently blocked card is never unblocked, even if it is found.</p>
+      </>
+    ),
+  },
+  {
+    id: 'renew',
+    title: 'Renewal',
+    section: 'ops',
+    body: (t, close) => (
+      <>
+        <p>
+          On an active card press <strong>Make it expire soon</strong>, then run the renewal check. The customer can decline before the new card is
+          sent.
+        </p>
+        <TryIt to={`/${t}/ops/renewals`} onClick={close}>
+          Open renewals
+        </TryIt>
       </>
     ),
   },
@@ -132,9 +134,9 @@ const TOPICS: Topic[] = [
       <>
         <ol>
           <li>
-            Open the <strong>Simulator</strong> and pick a scenario, e.g. <em>Processor offline</em>.
+            Open the <strong>Simulator</strong> and pick a scenario, e.g. <em>Bureau offline</em>.
           </li>
-          <li>Issue a new card and watch the request page.</li>
+          <li>Apply for a new card and watch the request page.</li>
           <li>
             Press <strong>Reset everything</strong> afterwards. Some scenarios stay on until you reset.
           </li>
@@ -152,23 +154,28 @@ const TOPICS: Topic[] = [
     body: () => (
       <>
         <p>
-          The console remembers requests created <strong>in this browser</strong>. Requests made elsewhere can be opened by
-          their ID on the Requests page.
+          Open requests come from the backend's list, so renewals and ATM cases the bank started appear too. Finished ones are remembered{' '}
+          <strong>in this browser</strong>; others can be opened by their ID.
         </p>
-        <p>Finished requests are deleted by the backend after 24 hours and then show as <em>Expired</em>.</p>
+        <p>Closed requests are deleted after 24 hours (Temporal retention). The card itself stays.</p>
       </>
     ),
   },
 ];
 
 const GLOSSARY: { status: string; finished?: boolean; text: string }[] = [
-  { status: 'REQUESTED', text: 'Received and being checked.' },
-  { status: 'KYC_PASSED', text: 'The customer passed identity checks.' },
-  { status: 'CREATED', text: 'The card exists at the processor but isn\'t usable yet.' },
-  { status: 'UNDER_REVIEW', text: 'Paused until an operator decides.' },
-  { status: 'ACTIVE', finished: true, text: 'Done: the card is ready to use.' },
-  { status: 'REJECTED', finished: true, text: 'Refused by a check, the processor or an operator.' },
-  { status: 'CANCELLED', finished: true, text: 'Stopped on request. Completed steps were undone.' },
+  { status: 'CREATED', text: 'The card record exists but can\'t be used.' },
+  { status: 'IN_PRODUCTION', text: 'With the card bureau. The request can\'t be cancelled any more.' },
+  { status: 'PRODUCED', text: 'Made, checked and packed.' },
+  { status: 'SHIPPED', text: 'On its way with the courier.' },
+  { status: 'DELIVERED', text: 'With the customer, waiting to be activated.' },
+  { status: 'ACTIVE', finished: true, text: 'Ready to use.' },
+  { status: 'TEMP_LOCKED', text: 'Paused. Can be unlocked after verification.' },
+  { status: 'BLOCKED', finished: true, text: 'Blocked for good. Never unblocked.' },
+  { status: 'RETURNED', text: 'Came back. Held, then destroyed.' },
+  { status: 'REPLACED', finished: true, text: 'A newer card has taken over.' },
+  { status: 'EXPIRED', finished: true, text: 'Past its expiry date.' },
+  { status: 'CLOSED', finished: true, text: 'Ended.' },
 ];
 
 function TryIt({ to, children, onClick }: { to: string; children: ReactNode; onClick: () => void }) {

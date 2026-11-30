@@ -1,17 +1,21 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { CARD_NUMBER_IN_REF, CARD_NUMBER_IN_TEXT, isSafeRef, KEY_PATTERN, newKey } from '../api/client';
-import type { Progress, Step } from '../api/types';
-import { checkCardForm, toMinor, type CardFormValues } from '../components/CardFields';
-import { describeItem, describeProgress, needsDecision, plainReason } from './describe';
+import { REVIEW_KINDS, type Progress, type Step } from '../api/types';
+import { checkCardForm, toBody, toMinor, type CardFormValues } from '../components/CardFields';
+import { DEFAULTS } from '../pages/NewCardPage';
+import { describeItem, describeProgress, needsDecision, pendingSide, plainReason } from './describe';
+import { ACTION, REASON_LABELS, REVIEW_KIND, STATUS_LABELS } from './labels';
 import { SCENARIOS, scenarioOf } from './scenarios';
 import { remainingCalls, type ActiveRule } from './simState';
+import { SPEC_STEPS, stageStates } from './steps';
 import type { TrackedItem } from './store';
 
 const form = (o: Partial<CardFormValues> = {}): CardFormValues => ({
-  productCode: 'VIRTUAL_STANDARD',
-  customerRef: 'customer-1',
-  accountRef: 'account-1',
-  spendLimit: '500.00',
+  ...DEFAULTS('customer-1'),
+  disclosureSeen: true,
+  consentGiven: true,
   ...o,
 });
 
@@ -24,15 +28,16 @@ const step = (name: string, state: Step['state'], extra: Partial<Step> = {}): St
   ...extra,
 });
 
-const ISSUANCE = ['validateRequest', 'runKyc', 'createCard', 'awaitConfirmation', 'setLimits', 'activateCard', 'sendNotification'];
-
 const progress = (o: Partial<Progress> = {}): Progress => ({
   status: 'REQUESTED',
   reasonCode: null,
   card: null,
-  steps: ISSUANCE.map((n) => step(n, 'PENDING')),
+  steps: [],
   pendingReview: null,
   finished: false,
+  journey: 'ISSUE',
+  requestStatus: 'IN_CHECKS',
+  facts: {},
   ...o,
 });
 
@@ -77,20 +82,28 @@ describe('card-number guards mirror ApiResponses.java', () => {
   });
 });
 
-describe('checkCardForm', () => {
-  it('accepts the defaults', () => {
-    const c = checkCardForm(form());
-    expect(c.errors).toEqual({});
-    expect(c.warnings).toEqual({});
+describe('the apply form', () => {
+  it('has a default for every field except consent and the fees, which are never assumed', () => {
+    const c = checkCardForm(DEFAULTS());
+    expect(Object.keys(c.errors).sort()).toEqual(['consentGiven', 'disclosureSeen']);
+    expect(DEFAULTS().consentGiven).toBe(false);
+    expect(DEFAULTS()).toMatchObject({ accountRef: 'account-1', addressRef: 'address-1', deliveryMethod: 'COURIER', channel: 'APP', productCode: 'PHYSICAL_DEBIT_STANDARD', requestedLimit: '500.00' });
+    expect(DEFAULTS().customerRef).toMatch(/^customer-/);
   });
+  it('accepts a complete form', () => expect(checkCardForm(form()).errors).toEqual({}));
   it('blocks what the API would refuse', () => {
-    const c = checkCardForm(form({ customerRef: '', accountRef: 'a b', spendLimit: 'x' }));
-    expect(Object.keys(c.errors).sort()).toEqual(['accountRef', 'customerRef', 'spendLimit']);
+    const c = checkCardForm(form({ customerRef: '', accountRef: 'a b', addressRef: '4111111111111111', channel: 'BRANCH', raisedBy: '' }));
+    expect(Object.keys(c.errors).sort()).toEqual(['accountRef', 'addressRef', 'customerRef', 'raisedBy']);
   });
-  it('only warns about what the workflow would reject, so demos can submit it', () => {
-    const c = checkCardForm(form({ productCode: 'GOLD', spendLimit: '20000' }));
-    expect(c.errors).toEqual({});
-    expect(Object.keys(c.warnings).sort()).toEqual(['productCode', 'spendLimit']);
+  it('sends staff and credit fields only when they apply', () => {
+    const debit = toBody(form(), 'ASK', 0);
+    expect(debit).toMatchObject({ cardType: 'PHYSICAL', fundingType: 'DEBIT', consentGiven: true });
+    expect([debit.raisedBy, debit.incomeBand, debit.requestedLimitMinor]).toEqual([undefined, undefined, undefined]);
+    const credit = toBody(form({ fundingType: 'CREDIT', productCode: 'PHYSICAL_CREDIT_STANDARD', channel: 'BRANCH' }), 'AUTOMATIC', 3);
+    expect(credit).toMatchObject({ incomeBand: 'HIGH', requestedLimitMinor: 50000, raisedBy: 'staff-1', decisionMode: 'AUTOMATIC', demoPaceSeconds: 3 });
+  });
+  it('never sends a PIN, name or address field', () => {
+    expect(Object.keys(toBody(form(), 'ASK', 0)).filter((k) => /pin|cvv|name$|address$/i.test(k))).toEqual([]);
   });
 });
 
@@ -98,87 +111,98 @@ describe('scenarios', () => {
   it('each scenario produces values detected as that scenario', () => {
     for (const s of SCENARIOS) expect(scenarioOf(s.apply(form()))).toBe(s.id);
   });
-  it('switching scenarios keeps the customer suffix', () => {
+  it('switching scenarios keeps the customer suffix and clears the account', () => {
     const review = SCENARIOS.find((s) => s.id === 'review')!.apply(form({ customerRef: 'customer-ab12' }));
     expect(review.customerRef).toBe('review-ab12');
     const back = SCENARIOS.find((s) => s.id === 'approved')!.apply(review);
     expect(back.customerRef).toBe('customer-ab12');
-  });
-  it('leaving over-limit restores a valid limit', () => {
-    const over = SCENARIOS.find((s) => s.id === 'over-limit')!.apply(form());
-    expect(over.spendLimit).toBe('20000.00');
-    expect(SCENARIOS[0].apply(over).spendLimit).toBe('500.00');
+    const frozen = SCENARIOS.find((s) => s.id === 'frozen')!.apply(back);
+    expect(SCENARIOS[0].apply(frozen).accountRef).toBe('account-1');
   });
 });
 
 describe('describeProgress', () => {
-  it('reports the current step while running', () => {
-    const p = progress({
-      steps: ISSUANCE.map((n, i) => step(n, i < 3 ? 'DONE' : i === 3 ? 'WAITING' : 'PENDING')),
-    });
-    const d = describeProgress(p);
-    expect(d.tone).toBe('info');
-    expect(d.text).toContain('Step 4 of 7');
-    expect(d.text).toContain('waiting for the processor');
-  });
+  const pending = (kind: (typeof REVIEW_KINDS)[number], actor: 'OPERATOR' | 'CUSTOMER' | 'SYSTEM') =>
+    progress({ pendingReview: { kind, actor, step: null, reasonCode: null, sinceMillis: 1 } });
 
-  it('asks for a decision when parked, by kind', () => {
-    const p = progress({
-      status: 'UNDER_REVIEW',
-      pendingReview: { kind: 'RETRIES_EXHAUSTED', step: 'createCard', reasonCode: 'RETRIES_EXHAUSTED', sinceMillis: 1 },
-    });
-    const d = describeProgress(p);
-    expect(d.title).toBe('Waiting for your decision');
-    expect(d.text).toContain('"Create card" kept failing');
+  it('names the step and who it waits for', () => {
+    const d = describeProgress(progress({ steps: [step('awaitBureauReceipt', 'WAITING', { specId: '29', waitingOn: 'BUREAU' })] }));
+    expect(d.text).toContain('Step 29');
+    expect(d.text).toContain('card bureau');
   });
-
-  it('mentions the rollback when undo steps ran', () => {
-    const p = progress({
-      status: 'REJECTED',
-      reasonCode: 'ACTIVATION_DECLINED',
-      finished: true,
-      steps: [...ISSUANCE.map((n) => step(n, 'DONE')), step('resetLimits', 'COMPENSATED'), step('cancelCard', 'COMPENSATED')],
-    });
-    const d = describeProgress(p);
+  it('tells each view whose turn it is', () => {
+    expect(describeProgress(pending('KYC_REVIEW', 'OPERATOR'), 'operator').title).toBe('KYC review');
+    expect(describeProgress(pending('KYC_REVIEW', 'OPERATOR'), 'customer').title).toBe('Waiting for the bank');
+    expect(describeProgress(pending('LIMIT_OFFER', 'CUSTOMER'), 'operator').title).toBe('Waiting for the customer');
+    expect(pendingSide(pending('OTP_ENTRY', 'SYSTEM'))).toBe('CUSTOMER');
+  });
+  it('shows the rejection reason and that steps were undone', () => {
+    const d = describeProgress(
+      progress({ finished: true, requestStatus: 'REJECTED', status: 'REJECTED', reasonCode: 'KYC_INCOMPLETE', steps: [step('releaseApplication', 'COMPENSATED', { stage: 'UNDO' })] }),
+    );
     expect(d.tone).toBe('danger');
-    expect(d.text).toContain('declined to activate');
+    expect(d.text).toContain('Identity verification');
     expect(d.text).toContain('undone');
   });
-
-  it('treats a final UNDER_REVIEW as manual cleanup', () => {
-    const d = describeProgress(progress({ status: 'UNDER_REVIEW', reasonCode: 'COMPENSATION_FAILED', finished: true }));
-    expect(d.title).toBe('Needs manual cleanup');
+  it('covers the other endings', () => {
+    expect(describeProgress(progress({ finished: true, requestStatus: 'COMPLETED', status: 'ACTIVE' })).title).toBe('Card is active');
+    expect(describeProgress(progress({ finished: true, requestStatus: 'EXPIRED', reasonCode: 'NOT_ACTIVATED' })).text).toContain('blocked');
+    expect(describeProgress(progress({ finished: true, requestStatus: 'IN_REVIEW', reasonCode: 'COMPENSATION_FAILED' })).title).toBe('Needs manual clean-up');
+    expect(describeProgress(progress({ finished: true, journey: 'RECOVERY', requestStatus: 'COMPLETED', status: 'BLOCKED' })).title).toBe('Case closed');
   });
+  it('falls back for unknown partner codes', () => expect(plainReason('SOMETHING_NEW')).toContain('SOMETHING_NEW'));
+});
 
-  it('notes a failed notification on an active card', () => {
-    const steps = ISSUANCE.map((n) => step(n, n === 'sendNotification' ? 'FAILED' : 'DONE'));
-    const d = describeProgress(progress({ status: 'ACTIVE', finished: true, steps }));
-    expect(d.tone).toBe('success');
-    expect(d.text).toContain('notification failed');
+describe('stages', () => {
+  const at = (stage: string, state: Step['state']) => step(stage, state, { stage });
+  it('marks done, current and not started', () => {
+    const s = stageStates([at('REQUEST', 'DONE'), at('CHECKS', 'PARKED'), at('CREATION', 'PENDING')], false, false);
+    expect(s).toMatchObject({ REQUEST: 'done', CHECKS: 'current', CREATION: 'todo', DELIVERY: 'skipped' });
   });
-
-  it('falls back for unknown processor codes', () => {
-    expect(plainReason('SOMETHING_NEW')).toContain('SOMETHING_NEW');
+  it('marks where a request ended early', () => {
+    const s = stageStates([at('REQUEST', 'DONE'), at('CHECKS', 'FAILED'), at('CREATION', 'PENDING')], true, true);
+    expect(s).toMatchObject({ CHECKS: 'failed', CREATION: 'todo' });
   });
 });
 
 describe('list helpers', () => {
-  const item = (o: Partial<TrackedItem>): TrackedItem => ({
-    id: 'r1',
-    tenant: 'bank-a',
-    kind: 'card',
-    createdAt: 0,
-    updatedAt: 0,
-    ...o,
+  const item = (o: Partial<TrackedItem>): TrackedItem => ({ id: 'r1', tenant: 'bank-a', kind: 'card', createdAt: 0, updatedAt: 0, ...o });
+  it('needsDecision follows the view', () => {
+    expect(needsDecision(item({ parked: true, pendingActor: 'OPERATOR' }), 'operator')).toBe(true);
+    expect(needsDecision(item({ parked: true, pendingActor: 'OPERATOR' }), 'customer')).toBe(false);
+    expect(needsDecision(item({ parked: true, pendingActor: 'SYSTEM' }), 'customer')).toBe(true);
+    expect(needsDecision(item({ finished: true, lastStatus: 'UNDER_REVIEW' }), 'operator')).toBe(true);
+    expect(needsDecision(item({ parked: true, pendingActor: 'OPERATOR', gone: true }), 'operator')).toBe(false);
   });
-  it('needsDecision covers parked and manual cleanup, not expired', () => {
-    expect(needsDecision(item({ parked: true, finished: false }))).toBe(true);
-    expect(needsDecision(item({ finished: true, lastStatus: 'UNDER_REVIEW' }))).toBe(true);
-    expect(needsDecision(item({ parked: true, gone: true }))).toBe(false);
-    expect(needsDecision(item({ finished: true, lastStatus: 'ACTIVE' }))).toBe(false);
+  it('describeItem explains expiry', () => expect(describeItem(item({ gone: true }))).toContain('24 hours'));
+});
+
+// The backend is a sibling folder. These guards fail when it gains something the UI does not know.
+const BACKEND = resolve(__dirname, '../../../Temporal');
+const contract = (name: string) =>
+  readFileSync(resolve(BACKEND, `contracts/src/main/java/com/occlet/issuance/contracts/${name}.java`), 'utf8');
+const enumNames = (name: string) => [...contract(name).matchAll(/^ {4}([A-Z][A-Z_]+)(?=[(,;]|$)/gm)].map((m) => m[1]);
+
+describe.skipIf(!existsSync(BACKEND))('in step with the backend', () => {
+  it('every review kind has a title, help and the same actor', () => {
+    const kinds = [...contract('ReviewKind').matchAll(/^ {4}([A-Z_]+)\(Actor\.([A-Z]+)/gm)].map((m) => [m[1], m[2]]);
+    expect(kinds.length).toBeGreaterThan(20);
+    expect(kinds.map(([k]) => k).sort()).toEqual([...REVIEW_KINDS].sort());
+    for (const [k, actor] of kinds) expect(REVIEW_KIND[k as keyof typeof REVIEW_KIND].who, k).toBe(actor);
   });
-  it('describeItem explains expiry', () => {
-    expect(describeItem(item({ gone: true }))).toContain('24 hours');
+  it('every action and card status has a label', () => {
+    expect(enumNames('ReviewAction').filter((a) => !(a in ACTION))).toEqual([]);
+    expect(enumNames('CardStatus').filter((a) => !(a in STATUS_LABELS))).toEqual([]);
+  });
+  it('every rejection reason has plain words', () => {
+    const reasons = [...contract('RejectReasons').matchAll(/"([A-Z_]+)"/g)].map((m) => m[1]);
+    expect(reasons.filter((r) => !(r in REASON_LABELS))).toEqual([]);
+  });
+  it('every spec step has a name and a rule', () => {
+    const spec = readFileSync(resolve(BACKEND, 'docs/PHYSICAL_CARD_SPEC.md'), 'utf8');
+    const ids = [...spec.matchAll(/^\| ([CPIN]?\d{1,2}) \|/gm)].map((m) => m[1]);
+    expect(ids.length).toBe(47 + 12 + 14 + 15 + 14);
+    expect(ids.filter((id) => !SPEC_STEPS[id]?.rule)).toEqual([]);
   });
 });
 
