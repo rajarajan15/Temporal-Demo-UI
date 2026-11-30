@@ -227,6 +227,8 @@ export interface CardState {
   used: boolean;
   controls: string | null;
   sequence: number;
+  /** Last four digits of the card number. The rest never leaves the processor. */
+  last4?: string | null;
 }
 
 export interface ListItem {

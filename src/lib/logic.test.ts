@@ -2,9 +2,10 @@ import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { CARD_NUMBER_IN_REF, CARD_NUMBER_IN_TEXT, isSafeRef, KEY_PATTERN, newKey } from '../api/client';
-import { REVIEW_KINDS, type Progress, type Step } from '../api/types';
+import { REVIEW_KINDS, type CardState, type CardStatus, type Progress, type Step } from '../api/types';
 import { checkCardForm, toBody, toMinor, type CardFormValues } from '../components/CardFields';
 import { DEFAULTS } from '../pages/NewCardPage';
+import { demoName, expiryOnCard, faceOf, maskedNumber, sortCards } from './cardFace';
 import { describeItem, describeProgress, needsDecision, pendingSide, plainReason } from './describe';
 import { ACTION, REASON_LABELS, REVIEW_KIND, STATUS_LABELS } from './labels';
 import { SCENARIOS, scenarioOf } from './scenarios';
@@ -225,5 +226,37 @@ describe('remainingCalls', () => {
     expect(remainingCalls(rule({ times: -1 }), { calls: {} })).toBeNull();
     expect(remainingCalls(rule({ baseCalls: null }), { calls: {} })).toBeNull();
     expect(remainingCalls(rule({}), null)).toBeNull();
+  });
+});
+
+describe('card face', () => {
+  it('shows only the last four digits, and nothing that is not four digits', () => {
+    expect(maskedNumber('0042')).toBe('•••• •••• •••• 0042');
+    expect(maskedNumber(undefined)).toBe('•••• •••• •••• ••••');
+    expect(maskedNumber('9999100000000042')).toBe('•••• •••• •••• ••••');
+  });
+
+  it('prints the expiry as MM/YY', () => {
+    expect(expiryOnCard(new Date(2029, 0, 15).getTime())).toBe('01/29');
+    expect(expiryOnCard(null)).toBe('––/––');
+  });
+
+  it('gives a customer the same demo name every time', () => {
+    expect(demoName('customer-1')).toBe(demoName('customer-1'));
+    expect(demoName('customer-1')).toMatch(/^[A-Z][a-z]+ [A-Z][a-z]+$/);
+    expect(new Set(Array.from({ length: 20 }, (_, i) => demoName(`customer-${i}`))).size).toBeGreaterThan(10);
+  });
+
+  it('marks every status but active, in words', () => {
+    for (const status of Object.keys(STATUS_LABELS) as CardStatus[]) {
+      expect(faceOf(status).ribbon === null, status).toBe(status === 'ACTIVE');
+    }
+    expect(faceOf('BLOCKED').tone).toBe('ended');
+    expect(faceOf('TEMP_LOCKED').tone).toBe('locked');
+  });
+
+  it('lists usable cards first and ended ones last', () => {
+    const cards = (['CLOSED', 'SHIPPED', 'ACTIVE'] as CardStatus[]).map((status) => ({ status }) as CardState);
+    expect(sortCards(cards).map((c) => c.status)).toEqual(['ACTIVE', 'SHIPPED', 'CLOSED']);
   });
 });

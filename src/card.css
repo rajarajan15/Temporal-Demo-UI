@@ -1,0 +1,101 @@
+/* The payment card: sized by its container, so text scales with it (cqw = 1% of the card's width). */
+
+.pay-wrap { display: flex; flex-direction: column; align-items: center; gap: 8px; width: 100%; }
+.pay-flip { font-size: 12.5px; }
+.pay {
+  container-type: inline-size;
+  width: 100%;
+  max-width: 380px;
+  aspect-ratio: 1.586;
+  perspective: 1200px;
+}
+.pay-inner { position: relative; width: 100%; height: 100%; transform-style: preserve-3d; transition: transform 0.55s ease; }
+.pay-flipped .pay-inner { transform: rotateY(180deg); }
+.pay-face {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 4.2cqw;
+  color: #fff;
+  background: var(--pay-bg);
+  box-shadow: 0 6px 18px rgba(10, 14, 30, 0.28), inset 0 0 0 1px rgba(255, 255, 255, 0.12);
+  backface-visibility: hidden;
+  transition: filter 0.3s;
+}
+.pay-front { padding: 5.2cqw 6cqw; justify-content: space-between; }
+.pay-back { transform: rotateY(180deg); }
+
+/* Bank sets the colour, credit is darker, premium gets a gold edge. */
+.pay-bank-a { --pay-bg: linear-gradient(135deg, #2f4fd0 0%, #1d2f8c 60%, #16226a 100%); }
+.pay-bank-a.pay-credit { --pay-bg: linear-gradient(135deg, #2b2f55 0%, #171a36 60%, #0d0f24 100%); }
+.pay-bank-b { --pay-bg: linear-gradient(135deg, #0f7a6c 0%, #0a5750 60%, #083f3c 100%); }
+.pay-bank-b.pay-credit { --pay-bg: linear-gradient(135deg, #4a2545 0%, #301530 60%, #1d0c1f 100%); }
+.pay-premium .pay-face { box-shadow: 0 6px 18px rgba(10, 14, 30, 0.28), inset 0 0 0 0.6cqw #c9a655; }
+.pay-front::before {
+  content: '';
+  position: absolute;
+  right: -22%;
+  top: -60%;
+  width: 85%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.pay-top, .pay-bottom { position: relative; display: flex; justify-content: space-between; gap: 4cqw; }
+.pay-top { align-items: baseline; }
+.pay-bottom { align-items: flex-end; }
+.pay-bank { font-weight: 700; font-size: 5.6cqw; letter-spacing: 0.01em; }
+.pay-kind { font-size: 4cqw; text-align: right; }
+.pay-kind em { display: block; font-style: normal; font-size: 3.2cqw; color: #f0d694; }
+.pay-chip-row { position: relative; display: flex; align-items: center; gap: 3cqw; }
+.pay-chip { width: 12.5cqw; }
+.pay-nfc { width: 7cqw; }
+.pay-number { position: relative; font-family: var(--mono); font-size: 6.2cqw; letter-spacing: 0.04em; white-space: nowrap; }
+.pay-field { display: flex; flex-direction: column; font-size: 4.2cqw; white-space: nowrap; }
+.pay-field small, .pay-cvv small { font-size: 2.9cqw; opacity: 0.85; }
+.pay-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
+.pay-stripe { height: 19%; margin-top: 7.5%; background: #0b0c10; flex: none; }
+.pay-sign-row { display: flex; align-items: stretch; gap: 3cqw; margin: 5cqw 6cqw 0; }
+.pay-sign { flex: 1; padding: 2cqw 3cqw; background: #f4f1e6; color: #22252d; font-family: 'Segoe Script', 'Brush Script MT', cursive; font-size: 4.4cqw; white-space: nowrap; overflow: hidden; }
+.pay-cvv { display: flex; align-items: center; gap: 2cqw; font-family: var(--mono); font-size: 5cqw; }
+.pay-small { margin: auto 6cqw 5cqw; font-size: 3.1cqw; line-height: 1.4; opacity: 0.9; }
+
+/* Status: the ribbon says it in words, the look only repeats it. */
+.pay-ribbon {
+  position: absolute;
+  right: 6cqw;
+  top: 50%;
+  transform: translateY(-92%);
+  padding: 1cqw 3cqw;
+  border-radius: 99px;
+  background: #fff;
+  color: #1b2030;
+  font-size: 3.5cqw;
+  font-weight: 650;
+}
+.pay-locked .pay-ribbon { background: #ffd98a; color: #4a2c00; }
+.pay-locked .pay-face { filter: saturate(0.55); }
+.pay-ended .pay-face { filter: grayscale(1) brightness(0.85); }
+
+.card-hero { display: grid; grid-template-columns: minmax(0, 380px) minmax(0, 1fr); gap: 28px; align-items: center; }
+.card-hero .kv { margin: 0; }
+.card-number-text { font-family: var(--mono); white-space: nowrap; }
+.card-wallet { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(250px, 100%), 1fr)); gap: 16px; list-style: none; margin: 0; padding: 0; }
+.card-wallet a { display: block; border-radius: 12px; color: inherit; text-decoration: none; }
+.card-wallet a:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.card-wallet a:hover .pay { transform: translateY(-2px); }
+.card-wallet .pay { transition: transform 0.15s; }
+.card-wallet .pay { max-width: none; }
+.card-past { margin-top: 14px; }
+.card-past summary { cursor: pointer; font-size: 13px; color: var(--text-2); margin-bottom: 10px; }
+@media (max-width: 760px) {
+  .card-hero { grid-template-columns: 1fr; gap: 16px; justify-items: stretch; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pay-inner, .card-wallet .pay { transition: none; }
+  .card-wallet a:hover .pay { transform: none; }
+}

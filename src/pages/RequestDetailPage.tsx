@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import type { RequestKind } from '../api/client';
 import { CancelPanel } from '../components/CancelPanel';
 import { DemoPanel } from '../components/DemoPanel';
+import { RequestCard } from '../components/PaymentCard';
 import { PendingPanel } from '../components/PendingPanel';
 import { ProgressBar } from '../components/ProgressSummary';
 import { StageBar } from '../components/StageBar';
@@ -158,6 +159,7 @@ export function RequestDetailPage({ kind }: { kind: RequestKind }) {
             </section>
 
             <aside className="detail-side">
+              {p.card && <RequestCard key={p.card.cardId} tenant={tenant} cardId={p.card.cardId} />}
               {kind === 'card' && (
                 <DemoPanel
                   tenant={tenant}
