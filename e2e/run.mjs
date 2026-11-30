@@ -190,6 +190,41 @@ const scenarios = {
     await cardStatus(h, 'ACTIVE');
   },
 
+  async 'card-design'(page, h) {
+    const replies = [];
+    page.on('response', async (r) => {
+      if (r.url().includes('/v1/')) replies.push(await r.text().catch(() => ''));
+    });
+    await apply(page, h);
+    await page.waitForSelector('[data-request-card] .pay-coming', { timeout: 20000 });
+    await fulfil(page);
+    await activate(page, h);
+    await h.waitText('.hero-title', /card is active/, 30000);
+    await page.waitForSelector('[data-request-card] .pay-live', { timeout: 10000 });
+    await openCard(page, h);
+    await cardStatus(h, 'ACTIVE');
+    const number = await page.$eval('[data-card-number]', (e) => e.textContent);
+    expect(/^•••• •••• •••• \d{4}$/.test(number), `the number should be masked to its last four, saw ${number}`);
+    expect((await page.$eval('.pay-number', (e) => e.textContent)) === number, 'the card shows the same number');
+    expect(/^(0[1-9]|1[0-2])\/\d\d$/.test(await page.$eval('.pay-bottom .pay-field:last-child', (e) => e.lastChild.textContent)), 'expiry as MM/YY');
+    await h.clickText('button', 'Show back');
+    expect(await h.exists('.pay-cvv', '•••'), 'the CVV stays hidden');
+    expect((await page.$eval('.pay', (e) => e.dataset.side)) === 'back', 'the card should flip');
+    const leaks = replies.flatMap((t) => t.match(/9999(10|11|20|21|99)\d{10}/g) ?? []);
+    expect(replies.length > 0 && leaks.length === 0, 'no reply may hold a full card number');
+    await page.goto(`${BASE}/bank-a`, { waitUntil: 'networkidle0' });
+    await page.waitForSelector('.card-wallet .pay-live');
+    // Locked, then shown as locked.
+    await h.clickText('.card-wallet a', number.slice(-4));
+    await page.waitForSelector('[data-problem=MISPLACED]');
+    const card = page.url();
+    await page.click('[data-problem=MISPLACED]');
+    await h.waitFor(() => location.pathname.includes('/cases/'));
+    await page.goto(card, { waitUntil: 'networkidle0' });
+    await cardStatus(h, 'TEMP_LOCKED', 15000);
+    expect(await h.exists('.pay-ribbon', 'Locked'), 'the card should say it is locked');
+  },
+
   async 'pin-and-otp-never-leave-the-page'(page, h) {
     const bodies = [];
     page.on('request', (r) => bodies.push(`${r.url()} ${r.postData() ?? ''}`));

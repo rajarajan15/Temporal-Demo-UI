@@ -2,10 +2,11 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../api/client';
 import type { CardState } from '../api/types';
+import { PaymentCard } from '../components/PaymentCard';
 import { RequestItem } from '../components/RequestItem';
-import { StatusBadge } from '../components/ui';
 import { Checklist } from '../guide/Checklist';
 import { useTour } from '../guide/TourProvider';
+import { hasEnded, sortCards } from '../lib/cardFace';
 import { needsDecision } from '../lib/describe';
 import { useTracked } from '../lib/store';
 import { useBackgroundRefresh, useListSync } from '../lib/sync';
@@ -24,7 +25,8 @@ export function HomePage() {
     [all, tenant],
   );
   useBackgroundRefresh(tenant, items);
-  const cards = useMyCards(tenant, customerRef);
+  const cards = sortCards(useMyCards(tenant, customerRef));
+  const past = cards.filter(hasEnded);
 
   const waiting = items.filter((i) => needsDecision(i, view));
   const inProgress = items.filter((i) => !i.finished && !i.gone);
@@ -126,19 +128,15 @@ export function HomePage() {
               {cards.length === 0 ? (
                 <p className="muted small">No cards yet.</p>
               ) : (
-                <ul className="req-list">
-                  {cards.map((c) => (
-                    <li key={c.cardId} className="req-item">
-                      <Link to={`/${tenant}/cards/${encodeURIComponent(c.cardId)}`} className="req-main">
-                        <div className="req-title">{c.fundingType === 'CREDIT' ? 'Credit card' : 'Debit card'}</div>
-                        <div className="req-sub mono">{c.cardId}</div>
-                      </Link>
-                      <div className="req-side">
-                        <StatusBadge status={c.status} finished />
-                      </div>
-                    </li>
-                  ))}
-                </ul>
+                <>
+                  <Wallet cards={cards.filter((c) => !hasEnded(c))} />
+                  {past.length > 0 && (
+                    <details className="card-past" open={past.length === cards.length}>
+                      <summary>Past cards ({past.length})</summary>
+                      <Wallet cards={past} />
+                    </details>
+                  )}
+                </>
               )}
             </section>
           )}
@@ -170,6 +168,21 @@ export function HomePage() {
         </aside>
       </div>
     </div>
+  );
+}
+
+function Wallet({ cards }: { cards: CardState[] }) {
+  const tenant = useTenant();
+  return (
+    <ul className="card-wallet">
+      {cards.map((c) => (
+        <li key={c.cardId}>
+          <Link to={`/${tenant}/cards/${encodeURIComponent(c.cardId)}`}>
+            <PaymentCard tenant={tenant} card={c} flippable={false} />
+          </Link>
+        </li>
+      ))}
+    </ul>
   );
 }
 

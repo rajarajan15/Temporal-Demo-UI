@@ -3,7 +3,9 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { api, ApiError, newKey } from '../api/client';
 import type { CardState, ProblemReason } from '../api/types';
 import { CardDemoButtons } from '../components/DemoPanel';
+import { PaymentCard } from '../components/PaymentCard';
 import { Callout, ErrorCallout, IdText, Spinner, StatusBadge } from '../components/ui';
+import { demoName, expiryOnCard, maskedNumber } from '../lib/cardFace';
 import { formatDateTime } from '../lib/format';
 import { errorMessage } from '../lib/labels';
 import { tracked } from '../lib/store';
@@ -144,6 +146,36 @@ export function CardPage() {
         </Callout>
       )}
 
+      <section className="card card-hero" data-tour="card-hero">
+        <PaymentCard tenant={tenant} card={card} />
+        <dl className="kv">
+          <dt>Name</dt>
+          <dd>
+            {demoName(card.customerRef)} <span className="muted small">(demo name)</span>
+          </dd>
+          <dt>Number</dt>
+          <dd className="card-number-text" data-card-number>
+            {maskedNumber(card.last4)}
+          </dd>
+          <dt>Valid thru</dt>
+          <dd title={card.expiresAtMillis ? formatDateTime(card.expiresAtMillis) : undefined}>{expiryOnCard(card.expiresAtMillis)}</dd>
+          <dt>CVV</dt>
+          <dd>••• <span className="muted small">(never shown)</span></dd>
+          <dt>PIN</dt>
+          <dd>{card.pinState === 'SET' ? 'Set' : card.pinState === 'PENDING' ? 'Not set yet' : card.pinState ?? '—'}</dd>
+          <dt>Works for</dt>
+          <dd>{card.controls ? card.controls.split(',').join(', ').replace(/_/g, ' ').toLowerCase() : '—'}</dd>
+          {card.replacedBy && (
+            <>
+              <dt>Replaced by</dt>
+              <dd>
+                <Link to={`/${tenant}/cards/${card.replacedBy}`}>Open the new card →</Link>
+              </dd>
+            </>
+          )}
+        </dl>
+      </section>
+
       <div className="detail-grid">
         <div className="detail-main">
           <section className="card">
@@ -208,19 +240,15 @@ export function CardPage() {
 
         <aside className="detail-side">
           <section className="card">
-            <h2>Card</h2>
+            <h2>Records</h2>
             <dl className="kv">
               <dt>Card ID</dt>
               <dd>
                 <IdText value={card.cardId} />
               </dd>
-              <dt>PIN</dt>
-              <dd>{card.pinState === 'SET' ? 'Set' : card.pinState === 'PENDING' ? 'Not set yet' : card.pinState ?? '—'}</dd>
-              <dt>Works for</dt>
-              <dd>{card.controls ? card.controls.split(',').join(', ').replace(/_/g, ' ').toLowerCase() : '—'}</dd>
               {card.expiresAtMillis && (
                 <>
-                  <dt>Expires</dt>
+                  <dt>Expires on</dt>
                   <dd>{formatDateTime(card.expiresAtMillis)}</dd>
                 </>
               )}
